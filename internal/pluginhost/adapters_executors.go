@@ -17,6 +17,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/homeplugins"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
@@ -25,6 +26,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
+	log "github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1152,6 +1154,20 @@ func sendExecutorPluginStreamChunk(ctx context.Context, out chan<- pluginapi.Exe
 	}
 }
 
+// debugLogStaticSelection covers plugin routes that bypass credential selection.
+func (a *executorAdapter) debugLogStaticSelection(ctx context.Context, auth *coreauth.Auth, model string) {
+	if auth != nil || !log.IsLevelEnabled(log.DebugLevel) {
+		return
+	}
+	entry := log.NewEntry(log.StandardLogger())
+	if ctx != nil {
+		if requestID := logging.GetRequestID(ctx); requestID != "" {
+			entry = entry.WithField("request_id", requestID)
+		}
+	}
+	entry.Debugf("Use plugin executor plugin=%s provider=%s for model %s", a.pluginID, a.Identifier(), model)
+}
+
 func (a *executorAdapter) Execute(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (coreexecutor.Response, error) {
 	resp, _, err := a.executeWithAttribution(ctx, auth, req, opts)
 	return resp, err
@@ -1191,6 +1207,7 @@ func (a *executorAdapter) executeWithAttribution(ctx context.Context, auth *core
 		}
 	}()
 
+	a.debugLogStaticSelection(ctx, auth, req.Model)
 	prepared, errPrepare := a.prepareExecutorCall(ctx, req, opts)
 	if errPrepare != nil {
 		return coreexecutor.Response{}, nil, errPrepare
@@ -1271,6 +1288,7 @@ func (a *executorAdapter) executeStreamWithAttribution(ctx context.Context, auth
 		}
 	}()
 
+	a.debugLogStaticSelection(ctx, auth, req.Model)
 	prepared, errPrepare := a.prepareExecutorCall(ctx, req, opts)
 	if errPrepare != nil {
 		return nil, nil, errPrepare
@@ -1324,40 +1342,80 @@ func (a *executorAdapter) observeAndTranslateExecutorStream(ctx context.Context,
 	}
 
 	observedIn := make(chan pluginapi.ExecutorStreamChunk)
-	var streamUsage helps.StreamUsageBuffer
-	var streamErr error
-	var publishOnce sync.Once
-	var lineBuffer []byte
+	observeDone := make(chan struct{})
+	var (
+		mu          sync.Mutex
+		streamUsage helps.StreamUsageBuffer
+		streamErr   error
+		lineBuffer  []byte
+		publishOnce sync.Once
+	)
 
-	publishResult := func() {
+	publishFailure := func(err error) {
 		publishOnce.Do(func() {
+			mu.Lock()
 			if len(lineBuffer) > 0 {
 				helps.ObservePluginExecutorStreamUsage(prepared.outputFormat.String(), lineBuffer, &streamUsage)
 				lineBuffer = nil
 			}
-			if streamErr != nil {
-				if !streamUsage.PublishFailure(ctx, reporter, streamErr) {
-					reporter.PublishFailure(ctx, streamErr)
+			published := streamUsage.PublishFailure(ctx, reporter, err)
+			mu.Unlock()
+			if !published {
+				reporter.PublishFailure(ctx, err)
+			}
+			reporter.EnsurePublished(ctx)
+		})
+	}
+
+	publishFinal := func(exitCtxErr error, terminalDelivered bool) {
+		publishOnce.Do(func() {
+			mu.Lock()
+			if len(lineBuffer) > 0 {
+				helps.ObservePluginExecutorStreamUsage(prepared.outputFormat.String(), lineBuffer, &streamUsage)
+				lineBuffer = nil
+			}
+			finalErr := streamErr
+			mu.Unlock()
+
+			if finalErr == nil {
+				finalErr = exitCtxErr
+			}
+			if deliveryErr, tracked := usage.WaitStreamDelivery(ctx); tracked {
+				if finalErr == nil || errors.Is(finalErr, context.Canceled) {
+					finalErr = deliveryErr
+				}
+			}
+			if finalErr != nil {
+				if terminalDelivered && errors.Is(finalErr, context.Canceled) {
+					mu.Lock()
+					published := streamUsage.Publish(ctx, reporter)
+					mu.Unlock()
+					if !published {
+						reporter.EnsurePublished(ctx)
+					}
+					return
+				}
+				mu.Lock()
+				published := streamUsage.PublishFailure(ctx, reporter, finalErr)
+				mu.Unlock()
+				if !published {
+					reporter.PublishFailure(ctx, finalErr)
 				}
 				reporter.EnsurePublished(ctx)
 				return
 			}
-			if ctx.Err() != nil {
-				if !streamUsage.PublishFailure(ctx, reporter, ctx.Err()) {
-					reporter.PublishFailure(ctx, ctx.Err())
-				}
-				reporter.EnsurePublished(ctx)
-				return
-			}
-			if !streamUsage.Publish(ctx, reporter) {
+			mu.Lock()
+			published := streamUsage.Publish(ctx, reporter)
+			mu.Unlock()
+			if !published {
 				reporter.EnsurePublished(ctx)
 			}
 		})
 	}
 
 	go func() {
+		defer close(observeDone)
 		defer close(observedIn)
-		defer publishResult()
 
 		for {
 			select {
@@ -1368,10 +1426,13 @@ func (a *executorAdapter) observeAndTranslateExecutorStream(ctx context.Context,
 					return
 				}
 				if chunk.Err != nil {
+					mu.Lock()
 					if streamErr == nil {
 						streamErr = chunk.Err
 					}
-					publishResult()
+					errToPublish := streamErr
+					mu.Unlock()
+					publishFailure(errToPublish)
 					select {
 					case observedIn <- chunk:
 					case <-ctx.Done():
@@ -1383,6 +1444,7 @@ func (a *executorAdapter) observeAndTranslateExecutorStream(ctx context.Context,
 				if len(chunk.Payload) > 0 {
 					helps.ObservePluginExecutorStreamTTFT(prepared.outputFormat.String(), reporter, chunk.Payload)
 
+					mu.Lock()
 					lineBuffer = append(lineBuffer, chunk.Payload...)
 					for {
 						idx := bytes.IndexByte(lineBuffer, '\n')
@@ -1399,6 +1461,7 @@ func (a *executorAdapter) observeAndTranslateExecutorStream(ctx context.Context,
 							lineBuffer = nil
 						}
 					}
+					mu.Unlock()
 				}
 
 				select {
@@ -1411,7 +1474,60 @@ func (a *executorAdapter) observeAndTranslateExecutorStream(ctx context.Context,
 	}()
 
 	translatedOut := a.translateExecutorStreamChunks(ctx, prepared, observedIn)
-	return a.mapExecutorStreamChunks(ctx, translatedOut)
+	out := make(chan coreexecutor.StreamChunk)
+	stopDeliverySupport := usage.SupportStreamDelivery(ctx)
+	go func() {
+		var terminalDelivered bool
+		var terminalBuf []byte
+		defer func() {
+			defer stopDeliverySupport()
+			exitCtxErr := ctx.Err()
+			if !terminalDelivered {
+				// Release delivery support before closing out so a subsequent
+				// AuthManager retry onto an executor without early cancellation
+				// does not inherit StreamDeliverySupported from an abandoned attempt.
+				stopDeliverySupport()
+			}
+			// Close out before WaitStreamDelivery so downstream consumers observe EOF
+			// and can acknowledge delivery without deadlocking.
+			close(out)
+			<-observeDone
+			publishFinal(exitCtxErr, terminalDelivered)
+		}()
+		for {
+			var mapped coreexecutor.StreamChunk
+			select {
+			case <-ctx.Done():
+				return
+			case chunk, ok := <-translatedOut:
+				if !ok {
+					return
+				}
+				mapped = coreexecutor.StreamChunk{
+					Payload: bytes.Clone(chunk.Payload),
+					Err:     a.homeLocalExecutorError(ctx, chunk.Err),
+				}
+			}
+			if mapped.Err != nil {
+				// Release delivery support before sending the error chunk so an immediate
+				// AuthManager retry onto an executor without early cancellation cannot
+				// transiently observe StreamDeliverySupported == true.
+				stopDeliverySupport()
+			}
+			chunkIsTerminal := mapped.Err == nil && len(mapped.Payload) > 0 && !terminalDelivered &&
+				helps.ObservePluginExecutorTerminalChunk(mapped.Payload, &terminalBuf)
+			select {
+			case <-ctx.Done():
+				return
+			case out <- mapped:
+				if chunkIsTerminal {
+					terminalDelivered = true
+					terminalBuf = nil
+				}
+			}
+		}
+	}()
+	return out
 }
 
 func (a *executorAdapter) Refresh(ctx context.Context, auth *coreauth.Auth) (refreshed *coreauth.Auth, err error) {
@@ -1524,6 +1640,7 @@ func (a *executorAdapter) CountTokens(ctx context.Context, auth *coreauth.Auth, 
 		}
 	}()
 
+	a.debugLogStaticSelection(ctx, auth, req.Model)
 	prepared, errPrepare := a.prepareExecutorCall(ctx, req, opts)
 	if errPrepare != nil {
 		return coreexecutor.Response{}, errPrepare
