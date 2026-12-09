@@ -18,10 +18,10 @@ import (
 // reserveStateVersion is the version of the reserve gate state file.
 const reserveStateVersion = 1
 
-// reserveStateFile is the reserve gate state file: per account ID and window ("7d", for a
-// Codex login its weekly window), the last known reading and the hold. It holds no
-// credential data. Files written by older builds may carry a "5h" window or fields this
-// build does not know; the loader skips the window and JSON decoding ignores the fields.
+// reserveStateFile is the reserve gate state file: per account ID and window ("7d"), the
+// last known reading and the hold. It holds no credential data. Files written by older
+// builds may carry a "5h" window or fields this build does not know; the loader skips
+// the window and JSON decoding ignores the fields.
 type reserveStateFile struct {
 	Version   int                                      `json:"version"`
 	UpdatedAt time.Time                                `json:"updated_at"`

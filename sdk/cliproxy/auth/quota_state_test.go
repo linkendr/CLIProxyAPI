@@ -114,7 +114,7 @@ func TestQuotaStateFileContract(t *testing.T) {
 		"login":       jsonKeys(t, generic["logins"].([]any)[1]),
 	} {
 		want := map[string][]string{
-			"file":        {"automation", "codex", "interactive", "logins", "reserve", "schema", "written_at"},
+			"file":        {"automation", "interactive", "logins", "reserve", "schema", "written_at"},
 			"interactive": routeKeys,
 			"automation":  routeKeys,
 			"reserve":     {"active", "on", "size"},

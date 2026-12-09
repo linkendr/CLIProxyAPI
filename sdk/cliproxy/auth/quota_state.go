@@ -25,7 +25,7 @@ const (
 	quotaStateRefresh = 4 * time.Minute
 	quotaStateTick    = 30 * time.Second
 
-	quotaRouteMax     = "max"     // a subscription login (Max, or ChatGPT for codex) serves a new prompt
+	quotaRouteMax     = "max"     // a Max login serves a new prompt
 	quotaRouteCredit  = "credit"  // a credit key (fallback-when) serves it
 	quotaRouteRefused = "refused" // HTTP 429
 
@@ -35,26 +35,13 @@ const (
 )
 
 // quotaStateDoc is the quota state file: what a new prompt of each kind of caller gets
-// now, the shared reserve, and every Max login's state and newest weekly reading; and the
-// same for the ChatGPT (Codex) logins under codex. Other tools read it; it carries no
-// token, key, email or account name.
+// now, the shared reserve, and every Max login's state and newest weekly reading. Other
+// tools read it; it carries no token, key, email or account name.
 type quotaStateDoc struct {
 	Schema    string    `json:"schema"`
 	WrittenAt time.Time `json:"written_at"`
 	// Interactive is a caller whose key is not on the reserve exempt list; Automation
 	// is an exempt caller.
-	Interactive quotaStateRoute   `json:"interactive"`
-	Automation  quotaStateRoute   `json:"automation"`
-	Reserve     quotaStateReserve `json:"reserve"`
-	Logins      []quotaStateLogin `json:"logins"`
-	// Codex describes the ChatGPT (Codex) logins and their own reserve; nil (null) when
-	// the proxy has no Codex login.
-	Codex *quotaStateFamily `json:"codex"`
-}
-
-// quotaStateFamily is one family's part of the file, in the shape of the Claude part:
-// route max means a subscription login serves; Codex has no credit route.
-type quotaStateFamily struct {
 	Interactive quotaStateRoute   `json:"interactive"`
 	Automation  quotaStateRoute   `json:"automation"`
 	Reserve     quotaStateReserve `json:"reserve"`
@@ -99,13 +86,10 @@ type quotaStateWriter struct {
 	// last is the content last written, without written_at and read_at.
 	last    string
 	written time.Time
-	// interactive and automation are the routes last built, kept for their since; the
-	// codex ones are the Codex routes.
-	interactive      quotaStateRoute
-	automation       quotaStateRoute
-	codexInteractive quotaStateRoute
-	codexAutomation  quotaStateRoute
-	failed           bool
+	// interactive and automation are the routes last built, kept for their since.
+	interactive quotaStateRoute
+	automation  quotaStateRoute
+	failed      bool
 }
 
 // quotaStatePath returns the quota state file: CLIPROXY_QUOTA_STATE, else
@@ -157,13 +141,6 @@ func (m *Manager) syncQuotaState(now time.Time) {
 	doc.Interactive.Since = quotaRouteSince(writer.interactive, doc.Interactive.Route, now)
 	doc.Automation.Since = quotaRouteSince(writer.automation, doc.Automation.Route, now)
 	writer.interactive, writer.automation = doc.Interactive, doc.Automation
-	if doc.Codex != nil {
-		doc.Codex.Interactive.Since = quotaRouteSince(writer.codexInteractive, doc.Codex.Interactive.Route, now)
-		doc.Codex.Automation.Since = quotaRouteSince(writer.codexAutomation, doc.Codex.Automation.Route, now)
-		writer.codexInteractive, writer.codexAutomation = doc.Codex.Interactive, doc.Codex.Automation
-	} else {
-		writer.codexInteractive, writer.codexAutomation = quotaStateRoute{}, quotaStateRoute{}
-	}
 	content, errWrite := doc.content()
 	if errWrite == nil {
 		if content == writer.last && now.Sub(writer.written) < quotaStateRefresh {
@@ -196,7 +173,6 @@ func (d quotaStateDoc) encode() (*ojson.Doc, error) {
 		{"automation", d.Automation},
 		{"reserve", d.Reserve},
 		{"logins", d.Logins},
-		{"codex", d.Codex},
 	} {
 		if errSet := out.Set(field.key, field.value); errSet != nil {
 			return nil, fmt.Errorf("encode %s: %w", field.key, errSet)
@@ -227,26 +203,17 @@ func quotaRouteSince(prev quotaStateRoute, route string, now time.Time) time.Tim
 // (written_at, read_at), for change detection.
 func (d quotaStateDoc) content() (string, error) {
 	d.WrittenAt = time.Time{}
-	d.Logins = quotaStateLoginsUnread(d.Logins)
-	if d.Codex != nil {
-		codex := *d.Codex
-		codex.Logins = quotaStateLoginsUnread(codex.Logins)
-		d.Codex = &codex
+	logins := make([]quotaStateLogin, len(d.Logins))
+	copy(logins, d.Logins)
+	for i := range logins {
+		logins[i].ReadAt = nil
 	}
+	d.Logins = logins
 	out, errEncode := d.encode()
 	if errEncode != nil {
 		return "", errEncode
 	}
 	return out.String(), nil
-}
-
-func quotaStateLoginsUnread(logins []quotaStateLogin) []quotaStateLogin {
-	unread := make([]quotaStateLogin, len(logins))
-	copy(unread, logins)
-	for i := range unread {
-		unread[i].ReadAt = nil
-	}
-	return unread
 }
 
 // runQuotaStateTicker keeps the quota state file fresh until ctx ends. Changes that
@@ -277,56 +244,38 @@ func quotaStateTime(t time.Time) *time.Time {
 	return &utc
 }
 
-// buildQuotaState describes the Max logins at now, and the Codex logins under codex. It
-// reports false when there is no Max login. It takes m.mu (read) and the reserve book's
-// lock.
-func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
-	claude, ok := m.buildQuotaFamily(reserveClaude, now)
-	if !ok {
-		return quotaStateDoc{}, false
-	}
-	doc := quotaStateDoc{Schema: quotaStateSchema, Interactive: claude.Interactive, Automation: claude.Automation, Reserve: claude.Reserve, Logins: claude.Logins}
-	if codex, okCodex := m.buildQuotaFamily(reserveCodex, now); okCodex {
-		doc.Codex = &codex
-	}
-	return doc, true
-}
-
-// buildQuotaFamily describes the logins of family at now. It reports false when the
-// family has no login. It takes m.mu (read) and the reserve book's lock.
+// buildQuotaState describes the Max logins at now. It reports false when there is no
+// Max login. It takes m.mu (read) and the reserve book's lock.
 //
 // A login is cooled while it has a live quota cooldown, credential-wide or of one model;
 // with every login cooled, the routes describe the model that is limited. The
 // interactive route differs from the automation route only through the reserve gate:
-// the manual hold (Claude), every login held while not every login is at a real limit,
-// or a Claude credit key, which serves automations only.
-func (m *Manager) buildQuotaFamily(family reserveFamily, now time.Time) (quotaStateFamily, bool) {
-	type familyLogin struct {
+// the manual hold, every login held while not every login is at a real limit, or a
+// credit key, which serves automations only.
+func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
+	type maxLogin struct {
 		index    string
 		reserve  reserveLogin
 		cooldown quotaCooldown
 		cooled   bool
 	}
-	var logins []familyLogin
+	var logins []maxLogin
 	creditUsable := false
 	m.mu.RLock()
 	for _, auth := range m.auths {
 		switch {
-		case family.isLogin(auth):
-			login := familyLogin{index: quotaAuthIndex(auth), reserve: reserveLoginOf(auth)}
-			login.reserve.atLimit = family.atRealLimit(auth, now)
+		case isReserveMaxLogin(auth):
+			login := maxLogin{index: quotaAuthIndex(auth), reserve: reserveLoginOf(auth)}
+			login.reserve.atLimit = reserveAtRealLimit(auth, now)
 			login.cooldown, login.cooled = quotaCooldownOf(auth, "", now)
-			if login.cooled && family == reserveCodex && login.cooldown.limit == "" {
-				login.cooldown.limit = codexQuotaLimit(auth)
-			}
 			logins = append(logins, login)
-		case family == reserveClaude && isClaudeAuth(auth) && authFallbackWhen(auth) != "" && quotaCreditKeyUsable(auth, now):
+		case isClaudeAuth(auth) && authFallbackWhen(auth) != "" && quotaCreditKeyUsable(auth, now):
 			creditUsable = true
 		}
 	}
 	m.mu.RUnlock()
 	if len(logins) == 0 {
-		return quotaStateFamily{}, false
+		return quotaStateDoc{}, false
 	}
 	sort.Slice(logins, func(i, j int) bool {
 		if logins[i].index != logins[j].index {
@@ -339,16 +288,16 @@ func (m *Manager) buildQuotaFamily(family reserveFamily, now time.Time) (quotaSt
 	var accounts map[string]reserveAccount
 	everyHeld := false
 	if gate != nil {
-		check := &reserveCheck{gate: gate, book: &m.reserveHolds, now: now}
-		pool := &check.pools[family]
-		for _, login := range logins {
-			pool.logins = append(pool.logins, login.reserve)
+		reserveLogins := make([]reserveLogin, len(logins))
+		for i, login := range logins {
+			reserveLogins[i] = login.reserve
 		}
-		check.pool(family)
-		accounts, everyHeld = pool.accounts, pool.everyHeld
+		check := &reserveCheck{gate: gate, book: &m.reserveHolds, now: now, logins: reserveLogins}
+		check.evaluate()
+		accounts, everyHeld = check.accounts, check.everyHeld
 	}
 
-	state := quotaStateFamily{Reserve: quotaStateReserve{On: []string{}}, Logins: make([]quotaStateLogin, 0, len(logins))}
+	doc := quotaStateDoc{Schema: quotaStateSchema, Reserve: quotaStateReserve{On: []string{}}, Logins: make([]quotaStateLogin, 0, len(logins))}
 	const window = 0 // reserveWindows[0], the 7-day window
 	var entries []reservePoolEntry
 	var entryIndexes []string
@@ -390,48 +339,48 @@ func (m *Manager) buildQuotaFamily(family reserveFamily, now time.Time) (quotaSt
 				entry.ReadFrom = reserveReadingFromUsage
 			}
 		}
-		state.Logins = append(state.Logins, entry)
+		doc.Logins = append(doc.Logins, entry)
 	}
 
 	if gate != nil {
 		size := gate.reserveAt(nextReserveReset(entries), now)
-		state.Reserve.Active, state.Reserve.Size = everyHeld, math.Round(size*1e4)/1e4
+		doc.Reserve.Active, doc.Reserve.Size = everyHeld, math.Round(size*1e4)/1e4
 		_, shares := placeReserveShares(entries, size)
 		for i, share := range shares {
 			if share > reserveEpsilon {
-				state.Reserve.On = append(state.Reserve.On, entryIndexes[i])
+				doc.Reserve.On = append(doc.Reserve.On, entryIndexes[i])
 			}
 		}
-		sort.Strings(state.Reserve.On)
+		sort.Strings(doc.Reserve.On)
 	}
 
-	state.Automation = quotaStateRoute{Route: quotaRouteMax}
+	doc.Automation = quotaStateRoute{Route: quotaRouteMax}
 	if everyCooled {
-		state.Automation = quotaStateRoute{
+		doc.Automation = quotaStateRoute{
 			Route: quotaRouteRefused, Limit: next.limit, RetryAt: quotaStateTime(next.until),
-			Message: quotaRefusalSentenceFor(family, next.limit, next.until, time.Local),
+			Message: quotaRefusalSentence(next.limit, next.until, time.Local),
 		}
 		if creditUsable {
-			state.Automation.Route = quotaRouteCredit
+			doc.Automation.Route = quotaRouteCredit
 		}
 	}
-	state.Interactive = state.Automation
+	doc.Interactive = doc.Automation
 	switch {
 	case gate == nil:
-	case family == reserveClaude && gate.hold:
-		state.Interactive = quotaStateRoute{Route: quotaRouteRefused, Limit: quotaLimitReserve, Message: (&reserveHoldError{manual: true}).message()}
+	case gate.hold:
+		doc.Interactive = quotaStateRoute{Route: quotaRouteRefused, Limit: quotaLimitReserve, Message: (&reserveHoldError{manual: true}).message()}
 	case everyHeld && !everyCooled:
-		state.Interactive = quotaStateRoute{
+		doc.Interactive = quotaStateRoute{
 			Route: quotaRouteRefused, Limit: quotaLimitReserve, RetryAt: quotaStateTime(release),
-			Message: quotaRefusalSentenceFor(family, quotaLimitReserve, release, time.Local),
+			Message: quotaRefusalSentence(quotaLimitReserve, release, time.Local),
 		}
-		if since := m.reserveTriggerOf(family).start(); !since.IsZero() && gate.windDown > 0 && since.Add(gate.windDown).After(now) {
-			state.Interactive.WindDownUntil = quotaStateTime(since.Add(gate.windDown))
+		if since := m.reserveTrigger.start(); !since.IsZero() && gate.windDown > 0 && since.Add(gate.windDown).After(now) {
+			doc.Interactive.WindDownUntil = quotaStateTime(since.Add(gate.windDown))
 		}
-	case state.Interactive.Route == quotaRouteCredit:
-		state.Interactive.Route = quotaRouteRefused
+	case doc.Interactive.Route == quotaRouteCredit:
+		doc.Interactive.Route = quotaRouteRefused
 	}
-	return state, true
+	return doc, true
 }
 
 // quotaCreditKeyUsable reports whether a credit key could serve now: it is not

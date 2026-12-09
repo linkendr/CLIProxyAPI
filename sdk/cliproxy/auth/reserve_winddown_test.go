@@ -98,20 +98,20 @@ func TestReserveRequestIsRunningTask(t *testing.T) {
 func TestReserveTriggerClockStartsAndClears(t *testing.T) {
 	var clock reserveTriggerClock
 	t0 := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	if since := clock.observe(reserveClaude, false, t0, time.Minute); !since.IsZero() {
+	if since := clock.observe(false, t0, time.Minute); !since.IsZero() {
 		t.Fatalf("off: since = %v, want zero", since)
 	}
-	if since := clock.observe(reserveClaude, true, t0, time.Minute); !since.Equal(t0) {
+	if since := clock.observe(true, t0, time.Minute); !since.Equal(t0) {
 		t.Fatalf("first on: since = %v, want %v", since, t0)
 	}
-	if since := clock.observe(reserveClaude, true, t0.Add(10*time.Minute), time.Minute); !since.Equal(t0) {
+	if since := clock.observe(true, t0.Add(10*time.Minute), time.Minute); !since.Equal(t0) {
 		t.Fatalf("still on: since = %v, want the first start %v", since, t0)
 	}
-	if since := clock.observe(reserveClaude, false, t0.Add(11*time.Minute), time.Minute); !since.IsZero() {
+	if since := clock.observe(false, t0.Add(11*time.Minute), time.Minute); !since.IsZero() {
 		t.Fatalf("off again: since = %v, want zero", since)
 	}
 	t1 := t0.Add(20 * time.Minute)
-	if since := clock.observe(reserveClaude, true, t1, time.Minute); !since.Equal(t1) {
+	if since := clock.observe(true, t1, time.Minute); !since.Equal(t1) {
 		t.Fatalf("on again: since = %v, want a new start %v", since, t1)
 	}
 	clock.clear()
