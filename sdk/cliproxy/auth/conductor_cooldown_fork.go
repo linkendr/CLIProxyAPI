@@ -22,6 +22,8 @@ type managerQuota struct {
 	reserveHolds reserveHoldBook
 	// reserveTrigger keeps when every Max login first became held (in memory only).
 	reserveTrigger reserveTriggerClock
+	// codexReserveTrigger keeps when every ChatGPT (Codex) login first became held.
+	codexReserveTrigger reserveTriggerClock
 	// quotaUsage limits the on-demand usage reads of the Max logins.
 	quotaUsage quotaUsageReader
 	// quotaState writes the quota state file.
@@ -29,12 +31,13 @@ type managerQuota struct {
 }
 
 // applyReserveGateConfig compiles routing.reserve-gate from cfg and points the hold book
-// at its state file. A disabled gate also clears the trigger clock.
+// at its state file. A disabled gate also clears the trigger clocks.
 func (m *Manager) applyReserveGateConfig(cfg *internalconfig.Config) {
 	compiledReserveGate := compileReserveGate(cfg.Routing.ReserveGate)
 	m.reserveGate.Store(compiledReserveGate)
 	if compiledReserveGate == nil {
 		m.reserveTrigger.clear()
+		m.codexReserveTrigger.clear()
 	}
 	m.reserveHolds.useStateFile(reserveStatePath(cfg), time.Now())
 }
@@ -89,7 +92,7 @@ func (m *Manager) recordReserveResult(authSnapshot *Auth, result Result) {
 	if authSnapshot != nil && !result.SkipQuotaObservation {
 		m.recordReserveReadings(authSnapshot)
 	}
-	if authSnapshot != nil && isClaudeAuth(authSnapshot) {
+	if _, ok := reserveFamilyOf(authSnapshot); ok {
 		m.syncQuotaState(time.Now())
 	}
 }

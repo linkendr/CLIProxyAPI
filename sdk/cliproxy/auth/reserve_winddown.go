@@ -87,8 +87,9 @@ func lastArrayItem(array ojson.Result) ojson.Result {
 	return items[len(items)-1]
 }
 
-// reserveTriggerClock keeps when the proxy first saw every Max login held (the reserve
-// trigger). It lives in memory only: a restart starts the wind-down again.
+// reserveTriggerClock keeps when the proxy first saw every login of a family held (the
+// family's reserve trigger). It lives in memory only: a restart starts the wind-down
+// again.
 type reserveTriggerClock struct {
 	mu    sync.Mutex
 	since time.Time
@@ -96,19 +97,20 @@ type reserveTriggerClock struct {
 
 // observe records the trigger's state at now and returns when it turned on (zero while
 // it is off). Turning off clears the start, so the next trigger starts a new wind-down.
-func (c *reserveTriggerClock) observe(on bool, now time.Time, windDown time.Duration) time.Time {
+// family names the clock's logins in the log.
+func (c *reserveTriggerClock) observe(family reserveFamily, on bool, now time.Time, windDown time.Duration) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !on {
 		if !c.since.IsZero() {
-			log.Infof("reserve gate: a Max login has room again; the wind-down that started %s is over", formatReserveReset(c.since))
+			log.Infof("reserve gate: a %s has room again; the wind-down that started %s is over", family.loginNoun(), formatReserveReset(c.since))
 			c.since = time.Time{}
 		}
 		return time.Time{}
 	}
 	if c.since.IsZero() {
 		c.since = now
-		log.Infof("reserve gate: every Max login is held; non-exempt new prompts are refused and running tasks are served until %s", formatReserveReset(now.Add(windDown)))
+		log.Infof("reserve gate: every %s is held; non-exempt new prompts are refused and running tasks are served until %s", family.loginNoun(), formatReserveReset(now.Add(windDown)))
 	}
 	return c.since
 }
@@ -126,10 +128,27 @@ func (c *reserveTriggerClock) clear() {
 	c.mu.Unlock()
 }
 
-// observeReserveTrigger evaluates the reserve trigger from the current Max logins and
-// records it on the clock. It takes m.mu (read), so the caller must not hold it.
+// observeReserveTrigger evaluates the reserve trigger of every family from its current
+// logins and records it on the family's clock. It takes m.mu (read), so the caller must
+// not hold it.
 func (m *Manager) observeReserveTrigger(gate *reserveGate, now time.Time) {
-	check := &reserveCheck{gate: gate, book: &m.reserveHolds, now: now, logins: m.reserveMaxLogins(now)}
-	check.evaluate()
-	m.reserveTrigger.observe(check.everyHeld, now, gate.windDown)
+	logins := m.reserveLogins(now)
+	check := &reserveCheck{gate: gate, book: &m.reserveHolds, now: now}
+	for family := range reserveFamilyCount {
+		check.pools[family].logins = logins[family]
+		m.reserveTriggerOf(family).observe(family, check.pool(family).everyHeld, now, gate.windDown)
+	}
+}
+
+func (m *Manager) observeReserveTriggerOf(gate *reserveGate, family reserveFamily, now time.Time) {
+	check := &reserveCheck{gate: gate, book: &m.reserveHolds, now: now}
+	check.pools[family].logins = m.reserveLogins(now)[family]
+	m.reserveTriggerOf(family).observe(family, check.pool(family).everyHeld, now, gate.windDown)
+}
+
+func (m *Manager) reserveTriggerOf(family reserveFamily) *reserveTriggerClock {
+	if family == reserveCodex {
+		return &m.codexReserveTrigger
+	}
+	return &m.reserveTrigger
 }

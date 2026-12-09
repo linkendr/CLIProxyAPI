@@ -24,6 +24,12 @@ const quotaRefusalTimeLayout = "Mon 2 Jan 15:04"
 // is a cooldown whose limit is not known. The refusal and the quota state file use the
 // same words.
 func quotaRefusalSentence(limit string, at time.Time, zone *time.Location) string {
+	return quotaRefusalSentenceFor(reserveClaude, limit, at, zone)
+}
+
+// quotaRefusalSentenceFor is quotaRefusalSentence for the logins of family. A Codex
+// refusal names the ChatGPT quota and no Fable reset, a Claude event.
+func quotaRefusalSentenceFor(family reserveFamily, limit string, at time.Time, zone *time.Location) string {
 	name, event, note := "Rate limit.", "retry", ""
 	switch limit {
 	case quotaLimitWeeklyAll:
@@ -34,6 +40,12 @@ func quotaRefusalSentence(limit string, at time.Time, zone *time.Location) strin
 		name, event = "Five-hour limit.", "reset"
 	case quotaLimitReserve:
 		name, event, note = "Quota reserve hold: the last share of the weekly quota is kept for automations.", "release", " A Fable reset does not lift it."
+	}
+	if family == reserveCodex {
+		note = ""
+		if limit == quotaLimitReserve {
+			name = "Quota reserve hold: the last share of the weekly ChatGPT quota is kept for automations."
+		}
 	}
 	if at.IsZero() {
 		return name + " Next " + event + " unknown." + note
@@ -198,8 +210,9 @@ func (m *Manager) nextQuotaCooldown(model string, now time.Time) (next quotaCool
 
 // nameQuotaRefusal makes a refusal name the limit of the Max login that serves again
 // first and its reset: a cooldown refusal with a cooled Max login behind it, and a
-// reserve hold refusal while every Max login is at a real limit (the reserve is then not
-// what refuses the caller). Any other error is returned as it is.
+// Claude reserve hold refusal while every Max login is at a real limit (the reserve is
+// then not what refuses the caller). Any other error, a Codex reserve hold included, is
+// returned as it is.
 func (m *Manager) nameQuotaRefusal(err error, model string, now time.Time) error {
 	var cooldownErr *modelCooldownError
 	var holdErr *reserveHoldError
@@ -208,7 +221,7 @@ func (m *Manager) nameQuotaRefusal(err error, model string, now time.Time) error
 		if cooldown, cooled, _ := m.nextQuotaCooldown(model, now); cooled {
 			cooldownErr.limited, cooldownErr.limit, cooldownErr.limitResetAt, cooldownErr.now = true, cooldown.limit, cooldown.until, now
 		}
-	case errors.As(err, &holdErr) && holdErr != nil && !holdErr.manual:
+	case errors.As(err, &holdErr) && holdErr != nil && !holdErr.manual && holdErr.family == reserveClaude:
 		if cooldown, _, every := m.nextQuotaCooldown(model, now); every {
 			holdErr.limited, holdErr.realLimit, holdErr.resetAt, holdErr.now = true, cooldown.limit, cooldown.until, now
 		}

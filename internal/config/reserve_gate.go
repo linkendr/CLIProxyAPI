@@ -42,7 +42,11 @@ const (
 // not exempt. While every Max login is held, a running task (the request answers a tool
 // call) of such a caller is still served for WindDownMinutes, with a note asking the
 // model to wrap up; new prompts are refused.
-// Other providers and exempt callers are unaffected. Enabled false means no change at all.
+// The ChatGPT (Codex) logins keep their own shared reserve of their weekly window under
+// the same keys (threshold, reset steps, wind-down without the note, exempt keys); the
+// two families are gated independently, and Hold does not touch Codex.
+// Other providers and exempt callers are unaffected. Enabled false means no change at
+// all, for Claude and Codex alike.
 type ReserveGateConfig struct {
 	// Enabled turns the gate on. Default false.
 	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`

@@ -120,16 +120,17 @@ func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model s
 }
 
 // quotaDeadEnd reports whether a selection ended where no Max login can serve the
-// caller: a reserve hold refusal (not the manual hold, which no reading lifts), a
+// caller: a Claude reserve hold refusal (not the manual hold, which no reading lifts), a
 // cooldown refusal on a route that includes Claude, or a Claude credit key
-// (fallback-when) about to serve.
+// (fallback-when) about to serve. A Codex reserve hold is not one: the usage read is
+// Anthropic's.
 func quotaDeadEnd(selected *Auth, providers []string, errPick error) bool {
 	if errPick == nil {
 		return selected != nil && isClaudeAuth(selected) && authFallbackWhen(selected) != ""
 	}
 	var holdErr *reserveHoldError
 	if errors.As(errPick, &holdErr) && holdErr != nil {
-		return !holdErr.manual
+		return !holdErr.manual && holdErr.family == reserveClaude
 	}
 	var cooldownErr *modelCooldownError
 	if !errors.As(errPick, &cooldownErr) || cooldownErr == nil {

@@ -107,3 +107,80 @@ func TestReserveGateHoldReachesClientAs429(t *testing.T) {
 		t.Fatalf("representative claim header = %q, want seven_day", got)
 	}
 }
+
+type reserveGateCodexResponseExecutor struct{ reserveGateResponseExecutor }
+
+func (reserveGateCodexResponseExecutor) Identifier() string { return "codex" }
+
+// A request the Codex reserve refuses reaches an OpenAI client as a 429 with an OpenAI
+// error body that carries the real release (reset_seconds, resets_at), a Retry-After for
+// it and no Anthropic headers: at 97% of the weekly window with 50 h left, the ChatGPT
+// login is released 6 h before its reset, when the reserve drops to 1%.
+func TestReserveGateCodexHoldReachesClientAs429(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const model = "reserve-gate-codex-response-model"
+	manager := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
+	manager.SetConfig(&internalconfig.Config{Routing: internalconfig.RoutingConfig{ReserveGate: internalconfig.ReserveGateConfig{Enabled: true}}})
+	manager.RegisterExecutor(reserveGateCodexResponseExecutor{})
+	reset := time.Now().Add(50 * time.Hour).Truncate(time.Second)
+	auth := &coreauth.Auth{
+		ID: "reserve-gate-response-codex", Provider: "codex", Status: coreauth.StatusActive,
+		Attributes: map[string]string{"auth_kind": "oauth"},
+		Quota: coreauth.QuotaState{ObservedAt: time.Now(), Signals: map[string]string{
+			"X-Codex-Primary-Used-Percent":     "10",
+			"X-Codex-Primary-Window-Minutes":   "300",
+			"X-Codex-Secondary-Used-Percent":   "97",
+			"X-Codex-Secondary-Window-Minutes": "10080",
+			"X-Codex-Secondary-Reset-At":       strconv.FormatInt(reset.Unix(), 10),
+		}},
+	}
+	if _, err := manager.Register(coreauth.WithSkipPersist(context.Background()), auth); err != nil {
+		t.Fatal(err)
+	}
+	registry.GetGlobalRegistry().RegisterClient(auth.ID, "codex", []*registry.ModelInfo{{ID: model}})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+
+	opts := coreexecutor.Options{Metadata: map[string]any{coreexecutor.CallerScopeMetadataKey: coresession.CallerScope("interactive-key")}}
+	_, err := manager.Execute(context.Background(), []string{"codex"}, coreexecutor.Request{Model: model}, opts)
+	if err == nil {
+		t.Fatal("held ChatGPT login served a non-exempt caller")
+	}
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	NewBaseAPIHandlers(nil, nil).WriteErrorResponse(c, ExecutionErrorMessage(err))
+
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429; body %s", recorder.Code, recorder.Body.String())
+	}
+	release := reset.Add(-6 * time.Hour)
+	want := int(time.Until(release).Seconds())
+	retryAfter, errParse := strconv.Atoi(recorder.Header().Get("Retry-After"))
+	if errParse != nil || retryAfter < want-60 || retryAfter > want+60 {
+		t.Fatalf("Retry-After = %q, want about %d", recorder.Header().Get("Retry-After"), want)
+	}
+	var body struct {
+		Error struct {
+			Type         string `json:"type"`
+			Code         string `json:"code"`
+			Message      string `json:"message"`
+			ResetSeconds int    `json:"reset_seconds"`
+			ResetsAt     int64  `json:"resets_at"`
+		} `json:"error"`
+	}
+	if errJSON := json.Unmarshal(recorder.Body.Bytes(), &body); errJSON != nil {
+		t.Fatalf("body %q: %v", recorder.Body.String(), errJSON)
+	}
+	local := release.In(time.Local).Format("Mon 2 Jan 15:04")
+	if body.Error.Type != "rate_limit_error" || body.Error.Code != "quota_reserve_hold" || body.Error.ResetsAt != release.Unix() ||
+		body.Error.ResetSeconds < want-60 || body.Error.ResetSeconds > want+60 ||
+		!strings.HasPrefix(body.Error.Message, "Quota reserve hold: the last share of the weekly ChatGPT quota is kept for automations. Next release "+local+".") {
+		t.Fatalf("body = %s, want the Codex reserve refusal released at %s", recorder.Body.String(), local)
+	}
+	for name := range recorder.Header() {
+		if strings.HasPrefix(strings.ToLower(name), "anthropic-") {
+			t.Fatalf("Codex refusal sends %s", name)
+		}
+	}
+}
