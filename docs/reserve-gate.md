@@ -1,6 +1,6 @@
 # Reserve gate
 
-The reserve gate keeps the last share of the Claude Max logins' weekly quota for automations. Exempt API keys are never gated.
+The reserve gate keeps the last share of the Claude Max logins' weekly quota for automations, and the last share of the ChatGPT (Codex) logins' weekly quota the same way (see [Codex](#codex-chatgpt-logins)). Exempt API keys are never gated.
 
 **The rule.** The Max logins keep one shared *reserve*, not one each. Its size follows the time left to the *next* weekly reset of any Max login (from the latest readings), because that reset brings fresh capacity:
 
@@ -40,9 +40,20 @@ The note is added by the Claude executor, after translation, to the Claude Messa
 
 Paid credit keys (`fallback-when`) are not part of the reserve. They are a second reserve for automations: while the gate is enabled they serve exempt callers only, under their own rule, once every Max login is really at an upstream limit for the model. A reserve hold is not such a limit. An ordinary caller never gets a credit key, for any model and in the wind-down too. For that caller the credit keys count as not configured: when the Max logins are at a limit it gets that limit's 429 (see [Refusals](#refusals)), and when every Max login is held it gets the reserve 429. With `enabled: false` no caller is exempt or ordinary, and a credit key serves every caller under its own rule. When a credit key answers Anthropic's "credit balance is too low", the proxy reports a credential-wide 402: the key cools down and the request moves on.
 
-`hold: true` is a manual pause: every Claude credential, credit keys included, is refused to ordinary callers with 429 and no `Retry-After`, running tasks included (no wind-down). Codex (GPT) routes are unaffected. The block hot-reloads.
+`hold: true` is a manual pause: every Claude credential, credit keys included, is refused to ordinary callers with 429 and no `Retry-After`, running tasks included (no wind-down). Codex (GPT) routes are not paused by it; their own reserve still applies. The block hot-reloads.
 
 Under Home dispatch the control center owns the credential list, so the gate cannot see the pool: each login Home offers keeps its own reserve (a pool of one, so 95%, 99% or 100% by its own reset). A held login Home offers is passed over and Home is asked again. Ordinary callers are refused once Home has no unheld Max login left. Credit keys stay blocked there, since Home does not apply `fallback-when`. The trigger and the wind-down are not known under Home: running tasks are gated like new prompts there.
+
+## Codex (ChatGPT) logins
+
+The ChatGPT logins (Codex subscription OAuth logins that are not disabled) keep their own shared reserve, by the same rules and keys: `threshold`, `near-reset-hours`, `near-reset-threshold`, `final-release-hours`, `wind-down-minutes` and `exempt-api-keys`. `enabled: false` turns it off with the Claude gate. There is no separate switch.
+
+- **Reading.** Every Codex response reports the account's windows as `x-codex-primary-*` and `x-codex-secondary-*` (used percent 0-100, window minutes, reset at or reset after seconds). A ChatGPT Plus login has a five-hour primary window and a weekly secondary window. The gate reads the window at least a week long (10080 minutes), used percent 97 as utilization 0.97, and keeps it in the book and the state file under the window name `7d`, next to the Claude readings. Additional model limits (`x-codex-<name>-*`, `x-codex-additional-*`) and the code review limit are not part of the reserve. The five-hour window is not either, as for Claude: at a five-hour limit the login cools down for every caller as before, and that cooldown does not count as no weekly headroom.
+- **Independent.** The Claude and Codex families are gated separately: every Max login held does not refuse a Codex request, and a held ChatGPT login does not refuse a Claude request. Each has its own trigger and wind-down clock. A request picked from both families is judged per credential.
+- **Refusal.** While every ChatGPT login is held, an ordinary caller's new prompt gets HTTP 429 with `Retry-After` (seconds to the earliest release) and an OpenAI error body: `{"error": {"type": "rate_limit_error", "code": "quota_reserve_hold", "message": "Quota reserve hold: the last share of the weekly ChatGPT quota is kept for automations. Next release Fri 20 Nov 17:00. (reset after 3h 4m 5s)", "reset_seconds": 11045, "reset_time": "3h4m5s", "resets_at": 1795700000}}`. No Anthropic headers. `max-client-retry-after-seconds` caps the `Retry-After` on OpenAI routes as for every refusal; the body keeps the real release. A Codex credential that is not a login (a Codex API key) is blocked for new prompts too while every login is held.
+- **Wind-down.** A running task (the last Responses input item is a `*_call_output`, or a Chat Completions `tool` message) is served for `wind-down-minutes` after the Codex trigger turned on. No wrap-up note is added: the note is a Claude executor feature.
+- **Not for Codex.** The manual `hold` (Claude only), credit keys (`fallback-when`), the usage read before a refusal (Anthropic's endpoint) and the cooldown reset dropping the reading. A Codex hold lifts by the clock: at the reserve steps and at the weekly reset.
+- **Home.** Under Home dispatch each ChatGPT login Home offers keeps its own reserve as a pool of one, as for Claude.
 
 ## Config
 
@@ -137,7 +148,7 @@ Anthropic sends the unified limit headers only for a subscription login. A respo
 The proxy writes what it knows to a small file for other tools on the host.
 
 - Path: `$HOME/.local/state/cliproxyapi/quota-state.json`; `CLIPROXY_QUOTA_STATE` overrides it. Written by atomic replace (temp file, rename), mode 0600, folder 0700.
-- When: after every Claude response, at every dead end, after a usage read and a cooldown reset, and from a 30-second ticker; the file is rewritten when its content changed or it is 4 minutes old, so it is never 5 minutes old while the proxy runs. A reader treats a missing, unparsable or older-than-15-minutes file as unknown.
+- When: after every Claude or Codex response, at every dead end, after a usage read and a cooldown reset, and from a 30-second ticker; the file is rewritten when its content changed or it is 4 minutes old, so it is never 5 minutes old while the proxy runs. A reader treats a missing, unparsable or older-than-15-minutes file as unknown.
 - With no Max login nothing is written. A test binary writes no file unless `CLIPROXY_QUOTA_STATE` is set. Without a home directory and without the variable nothing is written either; the log says so once.
 - It holds no token, key, email or account name. A login is named by its auth index (a hash).
 
@@ -151,7 +162,17 @@ The proxy writes what it knows to a small file for other tools on the host.
   "logins": [
     {"auth_index": "8c6f5a61f61a5ab4", "state": "ok", "limit": "", "utilization": 0.01,
      "resets_at": "2026-11-20T16:00:00Z", "read_at": "2026-11-15T10:51:52Z", "read_from": "headers"}
-  ]
+  ],
+  "codex": {
+    "interactive": {"route": "refused", "since": "2026-11-15T10:40:00Z", "limit": "reserve", "retry_at": "2026-11-18T11:00:00Z",
+                    "wind_down_until": "2026-11-15T10:55:00Z", "message": "Quota reserve hold: the last share of the weekly ChatGPT quota is kept for automations. Next release Wed 18 Nov 12:00."},
+    "automation": {"route": "max", "since": "2026-11-15T10:00:31Z", "limit": "", "retry_at": null, "wind_down_until": null, "message": ""},
+    "reserve": {"active": true, "size": 0.05, "on": ["3f2a9c0d1e4b5a67"]},
+    "logins": [
+      {"auth_index": "3f2a9c0d1e4b5a67", "state": "held", "limit": "reserve", "utilization": 0.97,
+       "resets_at": "2026-11-18T17:00:00Z", "read_at": "2026-11-15T10:40:00Z", "read_from": "headers"}
+    ]
+  }
 }
 ```
 
@@ -162,6 +183,7 @@ The proxy writes what it knows to a small file for other tools on the host.
 - `message`: the refusal's sentence without the countdown; empty when the route is `max`.
 - `reserve`: `active` is the trigger (every Max login is held), `size` the reserve as a share of one login's weekly quota (0 with the gate off), `on` the logins that carry it.
 - `logins[].state`: `ok`, `held` (all its headroom is reserve) or `cooled` (a live cooldown after a real limit; `limit` names it, a model-scoped limit included). `utilization` and `resets_at` are the newest weekly reading (null without one, or once its reset has passed); `read_from` is `headers` or `usage`.
+- `codex`: the same four parts for the ChatGPT (Codex) logins and their own reserve, `null` when the proxy has no Codex login. `route` `max` means a ChatGPT login serves; there is no `credit` route. A cooled login's `limit` is `five_hour` or `weekly_all` from its last response's windows. The top-level parts stay Claude-only, so readers of `interactive` are not affected by a Codex hold. The file is still written only when there is a Max login.
 
 ## Safe enable order
 
@@ -173,7 +195,7 @@ The proxy writes what it knows to a small file for other tools on the host.
 ## How to check
 
 ```sh
-go test ./internal/config ./sdk/cliproxy/auth ./sdk/api/handlers ./sdk/cliproxy -run 'ReserveGate|ReserveWindDown|ReserveRequest|ReserveTrigger' -count=1
+go test ./internal/config ./sdk/cliproxy/auth ./sdk/api/handlers ./sdk/cliproxy -run 'ReserveGate|ReserveWindDown|ReserveRequest|ReserveTrigger|ReserveFamily|CodexReserve' -count=1
 go test ./internal/runtime/executor -run ReserveWindDown -count=1
 go test ./sdk/cliproxy/auth ./sdk/api/handlers -run 'Quota|Refusal|PoolHeaders' -count=1
 bash scripts/reserve-gate-smoke/smoke.sh
