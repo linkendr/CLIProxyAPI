@@ -408,11 +408,10 @@ func (r quotaUsageReport) checkAt(at time.Time) error {
 // login has room again it clears the cooldown, and the weekly reading replaces the
 // login's reserve reading. started is the state at the start of the read; the reading is
 // dated there, so a header reading that arrived during the read stays the newer one,
-// also across the lift. The
-// lift is the reset the owner can run by hand (ResetQuota): it clears every cooldown of
-// the login, also one that has another cause than quota. It reports whether that lifted
-// a cooldown or changed the reading, so a new selection can differ. The caller must not
-// hold m.mu.
+// also across the lift. The lift is the reset the owner can run by hand (ResetQuota): it
+// clears the quota cooldowns of the login, and a cooldown with another cause keeps its
+// deadline. It reports whether that lifted a cooldown or changed the reading, so a new
+// selection can differ. The caller must not hold m.mu.
 func (m *Manager) applyQuotaUsage(ctx context.Context, authID string, report quotaUsageReport, started quotaUsageStart, now time.Time) bool {
 	m.mu.RLock()
 	auth := m.auths[authID]

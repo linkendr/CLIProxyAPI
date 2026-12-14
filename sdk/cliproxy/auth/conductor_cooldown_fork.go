@@ -39,10 +39,10 @@ func (m *Manager) applyReserveGateConfig(cfg *internalconfig.Config) {
 	m.reserveHolds.useStateFile(reserveStatePath(cfg), time.Now())
 }
 
-// ResetQuota clears quota/cooldown state for an auth and resumes registry routing. For a
-// Claude credential it also drops the passive quota snapshot and the reserve gate's
-// reading: both describe the window before the reset, and a stale reading would keep
-// the login held.
+// ResetQuota clears the quota cooldowns of an auth and resumes registry routing; a
+// cooldown with another cause keeps its deadline. For a Claude credential it also drops
+// the passive quota snapshot and the reserve gate's reading: both describe the window
+// before the reset, and a stale reading would keep the login held.
 //
 // Its body is resetQuotaIf (conductor_cooldown.go): ResetQuota with a condition that is
 // checked under m.mu, in the same critical section as the reset, so a cooldown recorded
