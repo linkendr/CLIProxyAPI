@@ -64,6 +64,17 @@ func (r *reserveRig) index(id string) string {
 	return quotaAuthIndex(r.manager.auths[id])
 }
 
+// maxLogins returns the Claude Max logins of the file, in its order.
+func maxLogins(doc quotaStateDoc) []quotaStateLogin {
+	var logins []quotaStateLogin
+	for _, login := range doc.Logins {
+		if login.Provider == quotaProviderClaude {
+			logins = append(logins, login)
+		}
+	}
+	return logins
+}
+
 func loginOf(t *testing.T, doc quotaStateDoc, index string) quotaStateLogin {
 	t.Helper()
 	for _, login := range doc.Logins {
@@ -118,7 +129,7 @@ func TestQuotaStateFileContract(t *testing.T) {
 			"interactive": routeKeys,
 			"automation":  routeKeys,
 			"reserve":     {"active", "on", "size"},
-			"login":       {"auth_index", "limit", "read_at", "read_from", "resets_at", "state", "utilization"},
+			"login":       {"auth_index", "limit", "provider", "read_at", "read_from", "resets_at", "state", "utilization"},
 		}[what]
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s fields = %v, want %v", what, got, want)
@@ -139,8 +150,10 @@ func TestQuotaStateFileContract(t *testing.T) {
 	if a == "" || b == "" || a == b {
 		t.Fatalf("auth indexes %q, %q", a, b)
 	}
-	if len(doc.Logins) != 2 || doc.Logins[0].AuthIndex >= doc.Logins[1].AuthIndex {
-		t.Fatalf("logins = %+v, want the two Max logins by auth_index", doc.Logins)
+	// The Max logins come first, by auth_index; the Codex login after them.
+	if len(doc.Logins) != 3 || doc.Logins[0].AuthIndex >= doc.Logins[1].AuthIndex || doc.Logins[2].Provider != quotaProviderCodex ||
+		doc.Logins[2].AuthIndex != rig.index(rig.codex) || len(maxLogins(doc)) != 2 {
+		t.Fatalf("logins = %+v, want the two Max logins by auth_index, then the Codex login", doc.Logins)
 	}
 	read := loginOf(t, doc, a)
 	if read.State != "ok" || read.Limit != "" || read.Utilization == nil || *read.Utilization != 0.01 ||
@@ -214,7 +227,7 @@ func TestQuotaStateRoutes(t *testing.T) {
 				t.Fatalf("%s = %+v, want %s until %s with %q", tc.caller, route, tc.want, first, sentence)
 			}
 		}
-		for _, login := range doc.Logins {
+		for _, login := range maxLogins(doc) {
 			if login.State != "cooled" || login.Limit != "weekly_all" || login.Utilization == nil || *login.Utilization != 1 || login.ResetsAt == nil || !login.ResetsAt.Equal(reset) {
 				t.Fatalf("login = %+v, want cooled at the weekly limit", login)
 			}
@@ -259,7 +272,7 @@ func TestQuotaStateRoutes(t *testing.T) {
 		if !doc.Reserve.Active || doc.Reserve.Size != 0.05 || len(doc.Reserve.On) == 0 {
 			t.Fatalf("reserve = %+v, want it active", doc.Reserve)
 		}
-		for _, login := range doc.Logins {
+		for _, login := range maxLogins(doc) {
 			if login.State != "held" || login.Limit != "reserve" {
 				t.Fatalf("login = %+v, want held", login)
 			}
@@ -298,7 +311,7 @@ func TestQuotaStateRoutes(t *testing.T) {
 		if doc.Interactive.Route != "max" || doc.Automation.Route != "max" || doc.Reserve.Active || doc.Reserve.Size != 0 || len(doc.Reserve.On) != 0 {
 			t.Fatalf("with the gate off: %+v / %+v / %+v", doc.Interactive, doc.Automation, doc.Reserve)
 		}
-		for _, login := range doc.Logins {
+		for _, login := range maxLogins(doc) {
 			if login.State != "ok" {
 				t.Fatalf("login = %+v, want ok", login)
 			}
@@ -352,10 +365,10 @@ func TestQuotaStateReadings(t *testing.T) {
 		t.Fatalf("pick = %v, %v; want the login the upstream reports as reset", auth, err)
 	}
 	doc, _ = readQuotaStateFile(t, path)
-	if len(doc.Logins) != 1 {
+	if len(maxLogins(doc)) != 1 {
 		t.Fatalf("logins = %+v, want the enabled Max login alone", doc.Logins)
 	}
-	login := doc.Logins[0]
+	login := maxLogins(doc)[0]
 	if login.State != "ok" || login.Utilization == nil || *login.Utilization != 0.02 || login.ResetsAt == nil || !login.ResetsAt.Equal(fresh) || login.ReadFrom != "usage" {
 		t.Fatalf("login after the usage read = %+v", login)
 	}
@@ -431,18 +444,52 @@ func TestQuotaStateUnwritablePath(t *testing.T) {
 	requireMaxLogin(t, rig, auth, err)
 }
 
-// With no Max login there is nothing to describe: no file.
-func TestQuotaStateNoMaxLogin(t *testing.T) {
+// With neither a Max login nor a Codex login there is nothing to describe: no file.
+func TestQuotaStateNoLogin(t *testing.T) {
 	path := quotaStateTestFile(t)
 	rig := newReserveRig(t, &RoundRobinSelector{}, true, reserveGateOn(nil))
 	rig.disable(t, rig.a)
 	rig.disable(t, rig.b)
+	rig.disable(t, rig.codex)
 	rig.manager.syncQuotaState(time.Now())
 	if _, ok := rig.manager.buildQuotaState(time.Now()); ok {
-		t.Fatal("a state was built with no Max login")
+		t.Fatal("a state was built with no login")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("state file with no Max login: %v", err)
+		t.Fatalf("state file with no login: %v", err)
+	}
+}
+
+// With Codex logins and no Max login the file is written. The routes describe the Max
+// logins: max with nothing else set, and an empty reserve. The manual hold still refuses
+// the interactive caller.
+func TestQuotaStateCodexLoginsWithoutMaxLogin(t *testing.T) {
+	for name, hold := range map[string]bool{"gate on": false, "manual hold": true} {
+		t.Run(name, func(t *testing.T) {
+			path := quotaStateTestFile(t)
+			rig := newReserveRig(t, &RoundRobinSelector{}, true, reserveGateOn(func(gate *internalconfig.ReserveGateConfig) { gate.Hold = hold }))
+			rig.disable(t, rig.a)
+			rig.disable(t, rig.b)
+			rig.limitCodex(t, 100*time.Hour, true)
+			rig.manager.syncQuotaState(time.Now())
+			doc, _ := readQuotaStateFile(t, path)
+			if len(doc.Logins) != 1 || doc.Logins[0].Provider != quotaProviderCodex || doc.Logins[0].State != quotaLoginCooled {
+				t.Fatalf("logins = %+v, want the cooled Codex login alone", doc.Logins)
+			}
+			if doc.Reserve.Active || doc.Reserve.Size != 0 || len(doc.Reserve.On) != 0 {
+				t.Fatalf("reserve = %+v, want empty", doc.Reserve)
+			}
+			if route := doc.Automation; route.Route != "max" || route.Limit != "" || route.RetryAt != nil || route.Message != "" {
+				t.Fatalf("automation = %+v, want max with nothing else set", route)
+			}
+			wantInteractive := "max"
+			if hold {
+				wantInteractive = "refused"
+			}
+			if doc.Interactive.Route != wantInteractive {
+				t.Fatalf("interactive = %+v, want %s", doc.Interactive, wantInteractive)
+			}
+		})
 	}
 }
 

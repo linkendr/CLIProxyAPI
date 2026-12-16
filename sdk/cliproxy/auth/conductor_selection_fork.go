@@ -103,18 +103,30 @@ func (r *reserveSelection) emptyPoolError(candidates []*Auth) error {
 // login can serve the caller, it first reads the real usage of the Max logins
 // (refreshQuotaUsage) and selects once more if that lifted a cooldown or changed a
 // reading: a limit the owner reset upstream is then seen without a manual step. A
-// cooldown refusal behind a cooled Max login names the limit and its reset. Home owns
-// the credentials under Home dispatch, so nothing is read there.
+// cooldown refusal behind a cooled Max login names the limit and its reset. A cooldown
+// refusal on a Codex route reads the usage of the cooled Codex logins the same way
+// (refreshCodexUsage). Home owns the credentials under Home dispatch, so nothing is read
+// there.
 func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, string, error) {
 	auth, executor, provider, errPick := m.pickNextMixedOnce(ctx, providers, model, opts, tried)
-	if m.HomeEnabled() || !quotaDeadEnd(auth, providers, errPick) {
+	if m.HomeEnabled() {
 		return auth, executor, provider, errPick
 	}
-	if m.refreshQuotaUsage(ctx) {
+	claude, codex := quotaDeadEnd(auth, providers, errPick), codexUsageDeadEnd(providers, errPick)
+	if !claude && !codex {
+		return auth, executor, provider, errPick
+	}
+	again := claude && m.refreshQuotaUsage(ctx)
+	if codex && m.refreshCodexUsage(ctx, model) {
+		again = true
+	}
+	if again {
 		auth, executor, provider, errPick = m.pickNextMixedOnce(ctx, providers, model, opts, tried)
 	}
 	now := time.Now()
-	errPick = m.nameQuotaRefusal(errPick, model, now)
+	if claude {
+		errPick = m.nameQuotaRefusal(errPick, model, now)
+	}
 	m.syncQuotaState(now)
 	return auth, executor, provider, errPick
 }

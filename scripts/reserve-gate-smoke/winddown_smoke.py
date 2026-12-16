@@ -14,6 +14,11 @@ fresh proxy in a fresh folder.
 The fake upstream also serves the usage report of a login (GET /api/oauth/usage), which the
 proxy reads when no Max login can serve a caller. It reports what the fake holds for that
 login unless a scenario makes it fail, and it counts the reads per login.
+
+A Codex (ChatGPT) OAuth login always talks to https://chatgpt.com, which the wrapper maps to
+127.0.0.1 as well. The same fake serves the Codex Responses endpoint
+(POST /backend-api/codex/responses) and the Codex usage report (GET /backend-api/wham/usage)
+for a fake login file (codexa).
 """
 
 import argparse
@@ -37,6 +42,11 @@ LIMIT_RETRY_SECONDS = 11
 USAGE_PATH = "/api/oauth/usage?cedar_ember=1&skip_spend=1"
 USAGE_BETA = "oauth-2025-04-20"
 USAGE_READ_SECONDS = 60  # the proxy reads one login's usage at most once in this time
+CODEX_MODEL = "gpt-6-luna"
+CODEX_ACCOUNT = "acct-smoke-codexa"
+CODEX_USAGE_PATH = "/backend-api/wham/usage"
+CODEX_RESPONSES_PATH = "/backend-api/codex/responses"
+CODEX_PROMPT = {"model": CODEX_MODEL, "messages": [{"role": "user", "content": "start a task"}]}
 # The countdown at the end of a refusal message.
 RESET_AFTER = re.compile(r"\(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)")
 HOUR = 3600
@@ -63,14 +73,14 @@ def free_port():
 
 
 def make_ca(folder):
-    """A throwaway CA and an api.anthropic.com certificate signed by it."""
+    """A throwaway CA and an api.anthropic.com and chatgpt.com certificate signed by it."""
     folder.mkdir()
     run = lambda *args: subprocess.run(args, cwd=folder, check=True, capture_output=True)
     run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=winddown smoke CA",
         "-keyout", "ca.key", "-out", "ca.pem")
     run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=api.anthropic.com",
         "-keyout", "server.key", "-out", "server.csr")
-    (folder / "ext.cnf").write_text("subjectAltName=DNS:api.anthropic.com\nextendedKeyUsage=serverAuth\n")
+    (folder / "ext.cnf").write_text("subjectAltName=DNS:api.anthropic.com,DNS:chatgpt.com\nextendedKeyUsage=serverAuth\n")
     run("openssl", "x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
         "-days", "2", "-extfile", "ext.cnf", "-out", "server.pem")
     return folder / "ca.pem", folder / "server.pem", folder / "server.key"
@@ -85,11 +95,16 @@ class Upstream:
         self.hits = []  # (route, request body)
         self.usage_fail = set()  # logins whose usage read answers HTTP 500
         self.usage_hits = []  # (login, path, anthropic-beta header)
+        self.codex = {}  # codex login -> {"limited", "reset", "usage": (primary %, secondary %), "usage_fail"}
+        self.codex_usage_hits = []  # (login, path, ChatGPT-Account-Id, User-Agent, Originator)
         self.lock = threading.Lock()
         upstream = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                if self.path.startswith("/backend-api/wham/"):
+                    self.codex_usage()
+                    return
                 if self.path.startswith("/api/oauth/usage"):
                     name = self.headers.get("authorization", "").rsplit("-", 1)[-1]
                     with upstream.lock:
@@ -110,6 +125,9 @@ class Upstream:
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("content-length", 0)))
+                if self.path.startswith("/backend-api/codex/"):
+                    self.codex_responses(body)
+                    return
                 route = self.path.split("/")[1] if not self.path.startswith("/v1/") else None
                 if route is None:  # OAuth login: tell them apart by their fake access token
                     token = self.headers.get("authorization", "").rsplit("-", 1)[-1]
@@ -167,6 +185,58 @@ class Upstream:
                                  "content": [{"type": "text", "text": route}], "stop_reason": "end_turn",
                                  "usage": {"input_tokens": 1, "output_tokens": 1}}, headers)
 
+            def codex_usage(self):
+                name = self.headers.get("authorization", "").rsplit("-", 1)[-1]
+                with upstream.lock:
+                    upstream.codex_usage_hits.append((name, self.path, self.headers.get("chatgpt-account-id", ""),
+                                                      self.headers.get("user-agent", ""), self.headers.get("originator", "")))
+                    state = upstream.codex.get(name)
+                if state is None or state["usage_fail"]:
+                    self.reply(500, {"detail": "usage unavailable"}, {})
+                    return
+                now = int(time.time())
+                primary, secondary = state["usage"]
+                self.reply(200, {"plan_type": "plus", "rate_limit": {
+                    "allowed": True, "limit_reached": False,
+                    "primary_window": {"used_percent": primary, "limit_window_seconds": 5 * HOUR,
+                                       "reset_after_seconds": 5 * HOUR, "reset_at": now + 5 * HOUR},
+                    "secondary_window": {"used_percent": secondary, "limit_window_seconds": 7 * DAY,
+                                         "reset_after_seconds": 7 * DAY, "reset_at": now + 7 * DAY}},
+                    "credits": None}, {})
+
+            def codex_responses(self, body):
+                name = self.headers.get("authorization", "").rsplit("-", 1)[-1]
+                try:
+                    payload = json.loads(body)
+                except ValueError:
+                    payload = {}
+                with upstream.lock:
+                    upstream.hits.append((name, payload))
+                    state = upstream.codex.get(name)
+                if state is None or self.path != CODEX_RESPONSES_PATH:
+                    self.reply(401, {"detail": "unknown"}, {})
+                    return
+                if state["limited"]:
+                    reset = state["reset"]
+                    self.reply(429, {"error": {"type": "usage_limit_reached", "message": "The usage limit has been reached",
+                                               "plan_type": "plus", "resets_at": reset,
+                                               "resets_in_seconds": reset - int(time.time())}}, {})
+                    return
+                output = [{"type": "message", "id": "msg_smoke", "role": "assistant", "status": "completed",
+                           "content": [{"type": "output_text", "text": name, "annotations": []}]}]
+                response = {"id": "resp_smoke", "object": "response", "status": "completed", "model": CODEX_MODEL,
+                            "output": output, "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
+                events = [{"type": "response.created", "response": dict(response, status="in_progress", output=[])},
+                          {"type": "response.output_text.delta", "item_id": "msg_smoke", "output_index": 0,
+                           "content_index": 0, "delta": name},
+                          {"type": "response.completed", "response": response}]
+                data = "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
             def reply(self, code, payload, headers):
                 data = json.dumps(payload).encode()
                 self.send_response(code)
@@ -198,6 +268,20 @@ class Upstream:
             self.hits.clear()
             self.usage_fail = set()
             self.usage_hits.clear()
+            self.codex = {}
+            self.codex_usage_hits.clear()
+
+    def codex_usage_reads(self):
+        """Codex usage reads so far per login; every read must be the documented request."""
+        counts = {}
+        with self.lock:
+            for name, path, account, agent, originator in self.codex_usage_hits:
+                if (path != CODEX_USAGE_PATH or account != CODEX_ACCOUNT or not agent.startswith("codex-tui/")
+                        or originator != "codex-tui"):
+                    raise AssertionError(f"codex usage read of {name}: GET {path} ChatGPT-Account-Id {account!r}"
+                                         f" User-Agent {agent!r} Originator {originator!r}")
+                counts[name] = counts.get(name, 0) + 1
+        return counts
 
     def usage_reads(self):
         """Usage reads so far per login; every read must be the documented request."""
@@ -213,7 +297,8 @@ class Upstream:
 class Fixture:
     """One proxy over the shared fake upstream with two OAuth Max logins and a credit key."""
 
-    def __init__(self, binary, run, upstream, ca, seed=None, drained=False, wind_down=None, gate_lines="", credit=True):
+    def __init__(self, binary, run, upstream, ca, seed=None, drained=False, wind_down=None, gate_lines="", credit=True,
+                 codex=False):
         self.binary, self.run, self.upstream, self.ca = binary, run, upstream, ca
         run.mkdir(parents=True)
         (run / "auth").mkdir()
@@ -226,6 +311,15 @@ class Fixture:
                 "expired": "2099-01-01T00:00:00Z", "last_refresh": "2026-11-07T00:00:00Z",
                 "account_uuid": "00000000-0000-4000-8000-0000000000" + ("0a" if name == "maxa" else "0b")}))
             os.chmod(run / "auth" / f"{name}.json", 0o600)
+        if codex:
+            upstream.codex["codexa"] = {"limited": False, "reset": int(time.time()) + 3 * DAY, "usage": (0.0, 0.0),
+                                        "usage_fail": False}
+            path = run / "auth" / "codex-codexa.json"
+            path.write_text(json.dumps({
+                "type": "codex", "email": "codexa@example.invalid", "account_id": CODEX_ACCOUNT,
+                "access_token": "codex-fake-token-codexa", "refresh_token": "codex-fake-refresh-codexa",
+                "expired": "2099-01-01T00:00:00Z", "last_refresh": "2026-11-07T00:00:00Z"}))
+            os.chmod(path, 0o600)
         if seed:
             self.seed(seed)
         self.port = free_port()
@@ -337,10 +431,17 @@ routing:
         else:
             raise AssertionError(f"quota state file never matched: {text[:1200]}")
         mode = path.stat().st_mode & 0o777
-        leaks = [word for word in ("fake", "example.invalid", "maxa", "maxb", "sk-ant") if word in text]
+        leaks = [word for word in ("fake", "example.invalid", "maxa", "maxb", "sk-ant", "codexa", "acct-smoke") if word in text]
         if doc.get("schema") != "cliproxy.quota_state.v1" or mode != 0o600 or leaks:
             raise AssertionError(f"quota state file: schema {doc.get('schema')}, mode {oct(mode)}, leaks {leaks}")
         return doc
+
+    def codex_login(self, doc):
+        """The one Codex login of the quota state file."""
+        logins = [login for login in doc["logins"] if login.get("provider") == "codex"]
+        if len(logins) != 1 or any(login.get("provider") != "claude" for login in doc["logins"] if login not in logins):
+            raise AssertionError(f"quota state logins: {doc['logins']}")
+        return logins[0]
 
     def request(self, body, automation=False, path="/v1/messages"):
         key = "winddown-automation-fake" if automation else "winddown-user-fake"
@@ -711,28 +812,96 @@ def usage_read_before_refusal(binary, run, upstream, ca):
         f.stop()
 
 
+def codex_usage_read(binary, run, upstream, ca):
+    """(j) a stale Codex cooldown. A ChatGPT 429 (usage_limit_reached) cools the Codex login
+    until a reset days away. The upstream resets the quota early. A failed usage read changes
+    nothing; usage is read once per login in 60 s; after 60 s the read finds room in both
+    windows, lifts the cooldown and the request is served by the Codex login with no manual
+    step; no read on the normal path. The quota state file lists the Codex login."""
+    f = Fixture(binary, run, upstream, ca, codex=True)
+    path = "/v1/chat/completions"
+    try:
+        upstream.codex["codexa"].update({"limited": True, "usage_fail": True})
+        status, text, _ = f.request(CODEX_PROMPT, path=path)
+        routes = [route for route, _ in upstream.hits]
+        if status != 429 or routes != ["codexa"]:
+            raise AssertionError(f"first Codex request did not record the limit: {status} {routes} {text[:300]}")
+        print(f"PASS (j) Codex limit recorded via {routes}: the upstream's own 429 is passed on;"
+              f" codex usage reads {upstream.codex_usage_reads()}", flush=True)
+        f.check("(j) Codex cooled, failed usage read (HTTP 500): 429, no upstream call", CODEX_PROMPT, 429, [], path=path)
+        first_read = time.time()
+        if upstream.codex_usage_reads() != {"codexa": 1}:
+            raise AssertionError(f"codex usage reads before the refusal: {upstream.codex_usage_reads()}")
+        print("PASS (j) codex usage read once before the refusal (GET /backend-api/wham/usage with the login's"
+              " ChatGPT-Account-Id and the executor's codex-tui User-Agent and Originator); the failed read changed"
+              " nothing", flush=True)
+        doc = f.quota_state(lambda d: any(l.get("provider") == "codex" and l["state"] == "cooled" for l in d["logins"]))
+        login = f.codex_login(doc)
+        print(f"PASS (j) quota state file lists the Codex login: provider codex, state {login['state']}", flush=True)
+
+        # ChatGPT resets the quota early: the upstream serves the login and reports room.
+        upstream.codex["codexa"].update({"limited": False, "usage_fail": False, "usage": (0.0, 2.0)})
+        f.check("(j) Codex reset upstream, under 60 s since the last read: still 429", CODEX_PROMPT, 429, [], path=path)
+        if upstream.codex_usage_reads() != {"codexa": 1}:
+            raise AssertionError(f"codex usage read again within {USAGE_READ_SECONDS} s: {upstream.codex_usage_reads()}")
+        print(f"PASS (j) no second codex usage read within {USAGE_READ_SECONDS} s: {upstream.codex_usage_reads()}",
+              flush=True)
+        wait_for_next_usage_read(first_read)
+        f.check("(j) after 60 s: usage read lifts the Codex cooldown, request 200 by codexa, no manual step",
+                CODEX_PROMPT, 200, ["codexa"], path=path)
+        if upstream.codex_usage_reads() != {"codexa": 2}:
+            raise AssertionError(f"codex usage reads after the reset: {upstream.codex_usage_reads()}")
+        f.check("(j) normal path: request 200 by codexa", CODEX_PROMPT, 200, ["codexa"], path=path)
+        if upstream.codex_usage_reads() != {"codexa": 2} or upstream.usage_reads():
+            raise AssertionError(f"usage read on the normal path: codex {upstream.codex_usage_reads()},"
+                                 f" claude {upstream.usage_reads()}")
+        doc = f.quota_state(lambda d: any(l.get("provider") == "codex" and l["state"] == "ok" for l in d["logins"]))
+        login = f.codex_login(doc)
+        windows = {window["name"]: window["used_percent"] for window in login.get("windows", [])}
+        if (login["read_from"] != "usage" or login.get("plan") != "plus" or windows != {"primary": 0.0, "secondary": 2.0}
+                or login["utilization"] != 0.02 or not login["resets_at"]):
+            raise AssertionError(f"Codex login in the quota state file after the read: {login}")
+        print(f"PASS (j) no usage read on the normal path; quota state file: Codex login ok, read from usage,"
+              f" windows {windows}, utilization {login['utilization']}", flush=True)
+    finally:
+        f.stop()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=pathlib.Path, required=True)
     parser.add_argument("--run-dir", type=pathlib.Path, required=True)
     parser.add_argument("--wind-down-minutes", type=int, default=1)
+    parser.add_argument("--only", action="append", help="run only this scenario, e.g. j-codex-usage (repeatable)")
     args = parser.parse_args()
     run = args.run_dir.resolve()
     run.mkdir(parents=True, exist_ok=False)
     binary = args.binary.resolve()
-    if socket.gethostbyname("api.anthropic.com") != "127.0.0.1":
-        raise SystemExit("api.anthropic.com must resolve to 127.0.0.1 (run through winddown_smoke.sh)")
+    for host in ("api.anthropic.com", "chatgpt.com"):
+        if socket.gethostbyname(host) != "127.0.0.1":
+            raise SystemExit(f"{host} must resolve to 127.0.0.1 (run through winddown_smoke.sh)")
     ca, cert, key = make_ca(run / "ca")
     upstream = Upstream((ca, cert, key))
     print(f"binary {binary}", flush=True)
-    both_held_wind_down_restart(binary, run / "a-b-f-both-held", upstream, ca, args.wind_down_minutes)
-    limited_and_held(binary, run / "c2-limited-held", upstream, ca)
-    both_limited(binary, run / "c-both-limited", upstream, ca)
-    drained_key(binary, run / "d-drained-key", upstream, ca)
-    trigger_off(binary, run / "e-trigger-off", upstream, ca)
-    near_reset_limits(binary, run / "g-near-reset", upstream, ca)
-    usage_read_before_credit(binary, run / "h-usage-credit", upstream, ca)
-    usage_read_before_refusal(binary, run / "i-usage-refusal", upstream, ca)
+    scenarios = {
+        "a-b-f-both-held": lambda folder: both_held_wind_down_restart(binary, folder, upstream, ca, args.wind_down_minutes),
+        "c2-limited-held": lambda folder: limited_and_held(binary, folder, upstream, ca),
+        "c-both-limited": lambda folder: both_limited(binary, folder, upstream, ca),
+        "d-drained-key": lambda folder: drained_key(binary, folder, upstream, ca),
+        "e-trigger-off": lambda folder: trigger_off(binary, folder, upstream, ca),
+        "g-near-reset": lambda folder: near_reset_limits(binary, folder, upstream, ca),
+        "h-usage-credit": lambda folder: usage_read_before_credit(binary, folder, upstream, ca),
+        "i-usage-refusal": lambda folder: usage_read_before_refusal(binary, folder, upstream, ca),
+        "j-codex-usage": lambda folder: codex_usage_read(binary, folder, upstream, ca),
+    }
+    unknown = sorted(set(args.only or []) - scenarios.keys())
+    if unknown:
+        raise SystemExit(f"unknown scenarios {unknown}; known: {', '.join(scenarios)}")
+    for name in args.only or scenarios:
+        scenarios[name](run / name)
+    if args.only:
+        print(f"PASS: scenarios {', '.join(args.only)} only", flush=True)
+        return
     print("ALL PASS: reserve wind-down through real HTTP with fake OAuth logins", flush=True)
 
 

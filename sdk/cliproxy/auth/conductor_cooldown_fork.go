@@ -22,8 +22,14 @@ type managerQuota struct {
 	reserveHolds reserveHoldBook
 	// reserveTrigger keeps when every Max login first became held (in memory only).
 	reserveTrigger reserveTriggerClock
-	// quotaUsage limits the on-demand usage reads of the Max logins.
+	// quotaUsage limits the on-demand usage reads of the Max and Codex logins.
 	quotaUsage quotaUsageReader
+	// codexUsage keeps the last usage read of each Codex login for the quota state file.
+	codexUsage codexUsageBook
+	// failedResults counts the failed results MarkResult recorded per auth, under m.mu.
+	// A usage read compares it at its start and at the lift: a 429 recorded during the read
+	// is newer than the report, even when its cooldown ends at the same time.
+	failedResults map[string]uint64
 	// quotaState writes the quota state file.
 	quotaState quotaStateWriter
 }
@@ -83,13 +89,25 @@ func (m *Manager) dropReserveReading(drop bool, authID string, keepAfter, now ti
 	return func() { m.syncQuotaState(now) }
 }
 
+// countFailedResultLocked counts a failed result of authID. The caller holds m.mu.
+func (m *Manager) countFailedResultLocked(authID string, result Result) {
+	if result.Success {
+		return
+	}
+	if m.failedResults == nil {
+		m.failedResults = make(map[string]uint64)
+	}
+	m.failedResults[authID]++
+}
+
 // recordReserveResult feeds a MarkResult outcome to the reserve gate and the quota state
-// file. authSnapshot is nil when the result named no known auth.
+// file (after a response of a Claude credential or a Codex login). authSnapshot is nil
+// when the result named no known auth.
 func (m *Manager) recordReserveResult(authSnapshot *Auth, result Result) {
 	if authSnapshot != nil && !result.SkipQuotaObservation {
 		m.recordReserveReadings(authSnapshot)
 	}
-	if authSnapshot != nil && isClaudeAuth(authSnapshot) {
+	if authSnapshot != nil && (isClaudeAuth(authSnapshot) || isCodexUsageLogin(authSnapshot)) {
 		m.syncQuotaState(time.Now())
 	}
 }

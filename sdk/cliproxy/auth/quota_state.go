@@ -32,6 +32,9 @@ const (
 	quotaLoginOK     = "ok"
 	quotaLoginHeld   = "held"   // all its headroom is shared reserve
 	quotaLoginCooled = "cooled" // a live quota cooldown after a real upstream limit
+
+	quotaProviderClaude = "claude"
+	quotaProviderCodex  = "codex"
 )
 
 // quotaStateDoc is the quota state file: what a new prompt of each kind of caller gets
@@ -69,14 +72,26 @@ type quotaStateReserve struct {
 
 type quotaStateLogin struct {
 	AuthIndex   string     `json:"auth_index"`
+	Provider    string     `json:"provider"` // "claude" (a Max login) or "codex"
 	State       string     `json:"state"`
 	Limit       string     `json:"limit"`
 	Utilization *float64   `json:"utilization"`
 	ResetsAt    *time.Time `json:"resets_at"`
 	ReadAt      *time.Time `json:"read_at"`
 	ReadFrom    string     `json:"read_from"` // "headers" or "usage"; empty with no reading
+	// Plan and Windows are written for a Codex login with a reading only.
+	Plan    string             `json:"plan,omitempty"`
+	Windows []quotaStateWindow `json:"windows,omitempty"`
 	// cooledUntil is when a cooled login serves again; it is not written.
 	cooledUntil time.Time
+}
+
+// quotaStateWindow is one rate limit window of a Codex login.
+type quotaStateWindow struct {
+	Name          string     `json:"name"`         // "primary" or "secondary"
+	UsedPercent   float64    `json:"used_percent"` // 37.5 is 37.5%
+	ResetsAt      *time.Time `json:"resets_at"`
+	WindowSeconds int64      `json:"window_seconds"` // 0 if unknown
 }
 
 // quotaStateWriter writes the quota state file when its content changes and when the
@@ -121,8 +136,8 @@ func quotaStateHomePath(home string, errHome error) string {
 var quotaStateNoHome sync.Once
 
 // syncQuotaState builds the quota state and writes the file if its content changed or
-// the file is due. With no Max login there is nothing to describe and nothing is
-// written. The caller must not hold m.mu.
+// the file is due. With neither a Max login nor a Codex login there is nothing to
+// describe and nothing is written. The caller must not hold m.mu.
 func (m *Manager) syncQuotaState(now time.Time) {
 	if m == nil {
 		return
@@ -244,8 +259,10 @@ func quotaStateTime(t time.Time) *time.Time {
 	return &utc
 }
 
-// buildQuotaState describes the Max logins at now. It reports false when there is no
-// Max login. It takes m.mu (read) and the reserve book's lock.
+// buildQuotaState describes the Max logins at now, then the Codex logins. It reports
+// false when there is neither. The routes and the reserve describe the Max logins only:
+// with none, the routes are max with nothing else set (the manual hold aside) and the
+// reserve is empty. It takes m.mu (read) and the reserve book's lock.
 //
 // A login is cooled while it has a live quota cooldown, credential-wide or of one model;
 // with every login cooled, the routes describe the model that is limited. The
@@ -262,6 +279,7 @@ func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
 	var logins []maxLogin
 	creditUsable := false
 	m.mu.RLock()
+	codexLogins := m.codexStateLoginsLocked(now)
 	for _, auth := range m.auths {
 		switch {
 		case isReserveMaxLogin(auth):
@@ -274,7 +292,7 @@ func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
 		}
 	}
 	m.mu.RUnlock()
-	if len(logins) == 0 {
+	if len(logins) == 0 && len(codexLogins) == 0 {
 		return quotaStateDoc{}, false
 	}
 	sort.Slice(logins, func(i, j int) bool {
@@ -301,7 +319,7 @@ func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
 	const window = 0 // reserveWindows[0], the 7-day window
 	var entries []reservePoolEntry
 	var entryIndexes []string
-	everyCooled := true
+	everyCooled := len(logins) > 0
 	var next quotaCooldown
 	var release time.Time
 	for _, login := range logins {
@@ -313,7 +331,7 @@ func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
 			entries = append(entries, reserveEntryOf(login.reserve.id, reading, login.reserve.atLimit, now))
 			entryIndexes = append(entryIndexes, login.index)
 		}
-		entry := quotaStateLogin{AuthIndex: login.index, State: quotaLoginOK}
+		entry := quotaStateLogin{AuthIndex: login.index, Provider: quotaProviderClaude, State: quotaLoginOK}
 		account := accounts[login.reserve.id]
 		switch {
 		case login.cooled:
@@ -341,8 +359,9 @@ func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
 		}
 		doc.Logins = append(doc.Logins, entry)
 	}
+	doc.Logins = append(doc.Logins, codexLogins...)
 
-	if gate != nil {
+	if gate != nil && len(logins) > 0 {
 		size := gate.reserveAt(nextReserveReset(entries), now)
 		doc.Reserve.Active, doc.Reserve.Size = everyHeld, math.Round(size*1e4)/1e4
 		_, shares := placeReserveShares(entries, size)

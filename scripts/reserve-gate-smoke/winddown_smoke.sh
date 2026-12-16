@@ -3,15 +3,16 @@
 #
 # Builds the checkout for Linux in the go.mod Go image (same flags as smoke.sh), then runs
 # winddown_smoke.py with that binary in a second container started with --network none:
-# loopback only, api.anthropic.com mapped to 127.0.0.1, a throwaway CA trusted through
-# SSL_CERT_FILE, fake keys and a fresh folder. Never touches the live proxy, its config,
+# loopback only, api.anthropic.com and chatgpt.com mapped to 127.0.0.1, a throwaway CA
+# trusted through SSL_CERT_FILE, fake keys and a fresh folder. Never touches the live proxy, its config,
 # credentials or port 8317.
 #
-# Usage: bash scripts/reserve-gate-smoke/winddown_smoke.sh <new output dir>
+# Usage: bash scripts/reserve-gate-smoke/winddown_smoke.sh <new output dir> [--only <scenario>]...
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WT=$(git -C "$HERE" rev-parse --show-toplevel)
-OUT=${1:?usage: winddown_smoke.sh <new output dir>}
+OUT=${1:?usage: winddown_smoke.sh <new output dir> [--only <scenario>]...}
+shift
 [[ ! -e $OUT ]] || { echo "output dir $OUT exists" >&2; exit 2; }
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -31,4 +32,4 @@ docker run --rm \
 printf 'linux binary sha256 %s\n' "$(shasum -a 256 "$OUT/cli-proxy-api-linux" | cut -d' ' -f1)"
 docker run --rm --network none -e WIND_DOWN_MINUTES="${WIND_DOWN_MINUTES:-1}" \
     -v "$OUT":/work -v "$HERE":/smoke:ro \
-    "golang:${version}" sh -c 'echo "127.0.0.1 api.anthropic.com" >> /etc/hosts && exec python3 -I /smoke/winddown_smoke.py --binary /work/cli-proxy-api-linux --run-dir /work/run --wind-down-minutes ${WIND_DOWN_MINUTES:-1}'
+    "golang:${version}" sh -c 'printf "127.0.0.1 api.anthropic.com\n127.0.0.1 chatgpt.com\n" >> /etc/hosts && exec python3 -I /smoke/winddown_smoke.py --binary /work/cli-proxy-api-linux --run-dir /work/run --wind-down-minutes ${WIND_DOWN_MINUTES:-1} "$@"' smoke "$@"

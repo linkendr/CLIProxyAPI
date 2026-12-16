@@ -180,16 +180,18 @@ type quotaUsageLogin struct {
 
 // quotaUsageReader limits the usage reads: at most one per login per
 // quotaUsageMinInterval, and concurrent requests share one in-flight read. The zero
-// value is ready. now, read and timeout are replaced by tests.
+// value is ready. now, read, readCodex and timeout are replaced by tests.
 type quotaUsageReader struct {
 	mu     sync.Mutex
 	logins map[string]*quotaUsageLogin
 
-	now     func() time.Time
-	read    func(ctx context.Context, auth *Auth) (quotaUsageReport, error)
-	timeout time.Duration
-	// url overrides quotaUsageURL.
-	url string
+	now       func() time.Time
+	read      func(ctx context.Context, auth *Auth) (quotaUsageReport, error)
+	readCodex func(ctx context.Context, auth *Auth) (codexUsageReport, error)
+	timeout   time.Duration
+	// url overrides quotaUsageURL, codexURL codexUsageURL.
+	url      string
+	codexURL string
 }
 
 func (r *quotaUsageReader) clock() time.Time {
@@ -197,6 +199,56 @@ func (r *quotaUsageReader) clock() time.Time {
 		return r.now()
 	}
 	return time.Now()
+}
+
+// readTimeout is the timeout of one read.
+func (r *quotaUsageReader) readTimeout() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.timeout > 0 {
+		return r.timeout
+	}
+	return quotaUsageTimeout
+}
+
+// limited runs read for one login within the read limits and returns its outcome. read
+// gets the start of the read and reports whether it applied something. A request that
+// finds a read of the login in flight waits for it and shares its outcome; a request
+// within quotaUsageMinInterval of the last read, whatever its outcome, changes nothing.
+func (r *quotaUsageReader) limited(ctx context.Context, authID string, read func(now time.Time) bool) bool {
+	now := r.clock()
+	r.mu.Lock()
+	entry := r.logins[authID]
+	if entry == nil {
+		entry = &quotaUsageLogin{}
+		if r.logins == nil {
+			r.logins = make(map[string]*quotaUsageLogin)
+		}
+		r.logins[authID] = entry
+	}
+	if call := entry.inflight; call != nil {
+		r.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.applied
+		case <-ctx.Done():
+			return false
+		}
+	}
+	if !entry.last.IsZero() && now.Sub(entry.last) < quotaUsageMinInterval {
+		r.mu.Unlock()
+		return false
+	}
+	call := &quotaUsageCall{done: make(chan struct{})}
+	entry.last, entry.inflight = now, call
+	r.mu.Unlock()
+
+	call.applied = read(now)
+	r.mu.Lock()
+	entry.inflight = nil
+	r.mu.Unlock()
+	close(call.done)
+	return call.applied
 }
 
 // refreshQuotaUsage reads the real usage of every Max login and applies it. It is called
@@ -212,13 +264,15 @@ func (m *Manager) refreshQuotaUsage(ctx context.Context) bool {
 		}
 	}
 	m.mu.RUnlock()
-	if len(logins) == 0 {
-		return false
-	}
+	return refreshEach(logins, func(login *Auth) bool { return m.refreshQuotaUsageOf(ctx, login) })
+}
+
+// refreshEach runs refresh for every login at once and reports whether any applied.
+func refreshEach(logins []*Auth, refresh func(login *Auth) bool) bool {
 	results := make(chan bool, len(logins))
 	for _, login := range logins {
 		go func(login *Auth) {
-			results <- m.refreshQuotaUsageOf(ctx, login)
+			results <- refresh(login)
 		}(login)
 	}
 	applied := false
@@ -231,90 +285,70 @@ func (m *Manager) refreshQuotaUsage(ctx context.Context) bool {
 }
 
 // refreshQuotaUsageOf reads and applies the usage of one login within the read limits.
-// A request that finds a read in flight waits for it and shares its outcome; a request
-// within quotaUsageMinInterval of the last read changes nothing.
 func (m *Manager) refreshQuotaUsageOf(ctx context.Context, auth *Auth) bool {
 	reader := &m.quotaUsage
-	now := reader.clock()
-	reader.mu.Lock()
-	entry := reader.logins[auth.ID]
-	if entry == nil {
-		entry = &quotaUsageLogin{}
-		if reader.logins == nil {
-			reader.logins = make(map[string]*quotaUsageLogin)
-		}
-		reader.logins[auth.ID] = entry
-	}
-	if call := entry.inflight; call != nil {
+	return reader.limited(ctx, auth.ID, func(now time.Time) bool {
+		reader.mu.Lock()
+		read := reader.read
 		reader.mu.Unlock()
-		select {
-		case <-call.done:
-			return call.applied
-		case <-ctx.Done():
+		if read == nil {
+			read = m.readQuotaUsage
+		}
+		started := m.quotaUsageStart(auth.ID, now)
+		// The read is shared, so one caller's cancellation must not end it.
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reader.readTimeout())
+		report, errRead := read(readCtx, auth)
+		cancel()
+		if errRead == nil {
+			errRead = report.checkAt(now)
+		}
+		if errRead != nil {
+			log.Warnf("quota usage: read for login %s failed, nothing changed: %v", quotaAuthIndex(auth), errRead)
 			return false
 		}
-	}
-	if !entry.last.IsZero() && now.Sub(entry.last) < quotaUsageMinInterval {
-		reader.mu.Unlock()
-		return false
-	}
-	call := &quotaUsageCall{done: make(chan struct{})}
-	entry.last, entry.inflight = now, call
-	read, timeout := reader.read, reader.timeout
-	reader.mu.Unlock()
-	started := m.quotaUsageStart(auth.ID, now)
-	if read == nil {
-		read = m.readQuotaUsage
-	}
-	if timeout <= 0 {
-		timeout = quotaUsageTimeout
-	}
-
-	// The read is shared, so one caller's cancellation must not end it.
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	report, errRead := read(readCtx, auth)
-	cancel()
-	if errRead == nil {
-		errRead = report.checkAt(now)
-	}
-	if errRead != nil {
-		log.Warnf("quota usage: read for login %s failed, nothing changed: %v", quotaAuthIndex(auth), errRead)
-	} else {
-		call.applied = m.applyQuotaUsage(context.WithoutCancel(ctx), auth.ID, report, started, reader.clock())
-	}
-	reader.mu.Lock()
-	entry.inflight = nil
-	reader.mu.Unlock()
-	close(call.done)
-	return call.applied
+		return m.applyQuotaUsage(context.WithoutCancel(ctx), auth.ID, report, started, reader.clock())
+	})
 }
 
 // readQuotaUsage performs the usage read of one login with its own access token.
 func (m *Manager) readQuotaUsage(ctx context.Context, auth *Auth) (quotaUsageReport, error) {
+	header := http.Header{}
+	header.Set("anthropic-beta", quotaUsageBeta)
+	data, errFetch := m.fetchQuotaUsage(ctx, auth, m.quotaUsage.url, quotaUsageURL, header)
+	if errFetch != nil {
+		return quotaUsageReport{}, errFetch
+	}
+	return parseQuotaUsage(data)
+}
+
+// fetchQuotaUsage GETs a usage report of auth with its own access token and returns the
+// body. testURL overrides url; a test binary without one never reaches the real
+// endpoint. The request leaves by the login's own route (quotaUsageTransport).
+func (m *Manager) fetchQuotaUsage(ctx context.Context, auth *Auth, testURL, url string, header http.Header) ([]byte, error) {
 	token, _ := auth.Metadata["access_token"].(string)
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return quotaUsageReport{}, errors.New("login has no access token")
+		return nil, errors.New("login has no access token")
 	}
-	url := m.quotaUsage.url
-	if url == "" {
-		if testing.Testing() {
-			// A test never reaches the real endpoint; it sets url or read.
-			return quotaUsageReport{}, errors.New("usage read is off in a test binary")
-		}
-		url = quotaUsageURL
+	if testURL != "" {
+		url = testURL
+	} else if testing.Testing() {
+		// A test never reaches the real endpoint; it sets the url or the read.
+		return nil, errors.New("usage read is off in a test binary")
 	}
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if errReq != nil {
-		return quotaUsageReport{}, errReq
+		return nil, errReq
+	}
+	for name, values := range header {
+		req.Header[name] = values
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("anthropic-beta", quotaUsageBeta)
 	req.Header.Set("Accept", "application/json")
 	client := &http.Client{Timeout: quotaUsageTimeout}
 	transport, errTransport := m.quotaUsageTransport(auth)
 	if errTransport != nil {
-		return quotaUsageReport{}, errTransport
+		return nil, errTransport
 	}
 	if transport != nil {
 		client.Transport = transport
@@ -322,7 +356,7 @@ func (m *Manager) readQuotaUsage(ctx context.Context, auth *Auth) (quotaUsageRep
 	resp, errDo := client.Do(req)
 	if errDo != nil {
 		// A client error can quote the request; keep the token out of the log.
-		return quotaUsageReport{}, errors.New(strings.ReplaceAll(errDo.Error(), token, "[REDACTED]"))
+		return nil, errors.New(strings.ReplaceAll(errDo.Error(), token, "[REDACTED]"))
 	}
 	defer func() {
 		if errClose := resp.Body.Close(); errClose != nil {
@@ -330,16 +364,16 @@ func (m *Manager) readQuotaUsage(ctx context.Context, auth *Auth) (quotaUsageRep
 		}
 	}()
 	if resp.StatusCode != http.StatusOK {
-		return quotaUsageReport{}, fmt.Errorf("usage endpoint answered HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("usage endpoint answered HTTP %d", resp.StatusCode)
 	}
 	data, errBody := io.ReadAll(io.LimitReader(resp.Body, quotaUsageMaxBody+1))
 	if errBody != nil {
-		return quotaUsageReport{}, errBody
+		return nil, errBody
 	}
 	if len(data) > quotaUsageMaxBody {
-		return quotaUsageReport{}, errors.New("usage body too large")
+		return nil, errors.New("usage body too large")
 	}
-	return parseQuotaUsage(data)
+	return data, nil
 }
 
 // quotaUsageTransport returns the transport of the login's own proxy-url, else of the
@@ -378,6 +412,8 @@ func (m *Manager) quotaUsageTransport(auth *Auth) (http.RoundTripper, error) {
 type quotaUsageStart struct {
 	at        time.Time
 	cooldowns []quotaCooldown
+	// failed is the count of failed results of the login (Manager.failedResults).
+	failed uint64
 }
 
 // quotaUsageStart records the live quota cooldowns of a login at the start of a read.
