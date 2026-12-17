@@ -95,8 +95,8 @@ func (m *Manager) dropReserveReading(drop bool, authID string, keepAfter, now ti
 // a usage read that compares failedResults sees the two together. It returns release
 // extended with the rest, which must run after m.mu and the auth's mutation lock are
 // released: the reserve readings of the response and the quota state file (for a
-// Claude credential or a Codex login). markResult calls the returned function where it
-// called release.
+// Claude credential or a Codex login). The caller replaces release with the returned
+// function and calls it after it unlocks m.mu.
 func (m *Manager) recordReserveResultLocked(authSnapshot *Auth, result Result, release func()) func() {
 	if !result.Success {
 		if m.failedResults == nil {

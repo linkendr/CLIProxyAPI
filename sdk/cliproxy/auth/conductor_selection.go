@@ -2911,8 +2911,8 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 						liveCandidates = append(liveCandidates, cand)
 					}
 					if errHold := reserve.refreshLocked(&liveCandidates, &liveAffinity); errHold != nil {
-						m.mu.RUnlock()
 						affinityCopy := cloneAuthSlice(liveAffinity)
+						m.mu.RUnlock()
 						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errHold
 					}
 					affinityCopy := cloneAuthSlice(liveAffinity)
@@ -3500,8 +3500,8 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 						liveCandidates = append(liveCandidates, cand)
 					}
 					if errHold := reserve.refreshLocked(&liveCandidates, &liveAffinity); errHold != nil {
-						m.mu.RUnlock()
 						affinityCopy := cloneAuthSlice(liveAffinity)
+						m.mu.RUnlock()
 						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errHold
 					}
 					affinityCopy := cloneAuthSlice(liveAffinity)

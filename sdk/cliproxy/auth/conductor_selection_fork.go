@@ -9,7 +9,7 @@ import (
 )
 
 // Fork-owned selection code. conductor_selection.go is upstream's busiest file; it keeps
-// only one-line calls into this file, so upstream changes there do not touch fork lines.
+// only short call blocks into this file, so upstream changes there seldom touch fork lines.
 //
 // The scheduler fast path in pickNext and pickNextMixedOnce does not know the reserve
 // gate: a request the gate would affect (reserveCheckFor is not nil and blocks a
@@ -67,8 +67,9 @@ func (m *Manager) reservePickLocked(opts cliproxyexecutor.Options, candidates, a
 // refreshLocked is reservePickLocked for a session-restore refresh
 // (sessionBindingRestoreLiveEvaluator.refreshCandidates), which rebuilds the pools from
 // m.auths after the pick: it drops what the pick dropped, so a restore never offers a
-// credit key or a gated credential the pick withheld. A candidate added since is asked
-// now. The caller holds m.mu (read).
+// credit key or a gated credential the pick withheld. A candidate the pick did not ask
+// (one added since, or one the pick's loop passed over as tried) is asked now, with the
+// pick's check. The caller holds m.mu (read).
 func (p *reservePick) refreshLocked(candidates, affinity *[]*Auth) error {
 	*affinity = p.keep(*affinity, nil)
 	var gated []*Auth
