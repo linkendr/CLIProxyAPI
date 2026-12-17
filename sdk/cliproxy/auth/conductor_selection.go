@@ -2729,7 +2729,6 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 	eligibility := authSelectionEligibilityForRequest(ctx, opts)
-	reserve := m.beginReserveSelection(opts)
 	pluginScheduler, schedulerAcross := m.snapshotPluginScheduler()
 	pluginSchedulerActive := isPluginSchedulerActive(pluginScheduler)
 	sessionBindingAdvisor := snapshotSessionBindingAdvisor(pluginScheduler)
@@ -2785,13 +2784,10 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		}
 		_, used := tried[candidate.ID]
 		// Pinning restricts selection, not the eligible pool used for accounting.
-		if !reserve.excludes(candidate) && trackPinnedAccounting && !used {
+		if trackPinnedAccounting && !used {
 			accountingCandidates = append(accountingCandidates, candidate)
 		}
 		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
-			continue
-		}
-		if reserve.skips(candidate, used) {
 			continue
 		}
 		if trackTransientAffinity {
@@ -2804,7 +2800,8 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 	}
 	isAntigravityKeepalive := !isCountTokensOperationMetadata(opts.Metadata) && cliproxysession.IsAntigravityPromptCacheKeepalivePayload(opts.OriginalRequest) && hasAntigravityProvider([]string{provider})
 	canInspectUnavailableAffinity := hasAffinity && affinitySelector != nil && (affinitySelector.rebindNeverForModel(model) || isAntigravityKeepalive) && (!pluginSchedulerActive || isAntigravityKeepalive)
-	if errHold := reserve.emptyPoolError(candidates); errHold != nil {
+	reserve, errHold := m.reservePickLocked(opts, &candidates, &accountingCandidates, &affinityCandidates)
+	if errHold != nil {
 		m.mu.RUnlock()
 		return nil, nil, errHold
 	}
@@ -2894,7 +2891,6 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 					return m.selectorGeneration.Load() == selectorGen
 				},
 				refreshCandidates: func(checkNow time.Time) ([]*Auth, []*Auth, map[string]struct{}, error) {
-					live := reserve.live()
 					m.mu.RLock()
 					liveCandidates := make([]*Auth, 0, len(m.auths))
 					liveAffinity := make([]*Auth, 0, len(m.auths))
@@ -2908,23 +2904,21 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 						if modelKey != "" && !m.authSupportsRouteModel(registryRef, cand, model) {
 							continue
 						}
-						_, used := effectiveTried[cand.ID]
-						if live.skips(cand, used) {
-							continue
-						}
 						liveAffinity = append(liveAffinity, cand)
-						if used {
+						if _, used := effectiveTried[cand.ID]; used {
 							continue
 						}
 						liveCandidates = append(liveCandidates, cand)
+					}
+					if errHold := reserve.refreshLocked(&liveCandidates, &liveAffinity); errHold != nil {
+						m.mu.RUnlock()
+						affinityCopy := cloneAuthSlice(liveAffinity)
+						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errHold
 					}
 					affinityCopy := cloneAuthSlice(liveAffinity)
 					if len(liveCandidates) == 0 {
 						m.mu.RUnlock()
 						freshTransient := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow)
-						if errHold := live.emptyPoolError(liveCandidates); errHold != nil {
-							return nil, affinityCopy, freshTransient, errHold
-						}
 						return nil, affinityCopy, freshTransient, &Error{Code: "auth_not_found", Message: "no auth available"}
 					}
 					_, freshSelectorAuths, errFresh := m.availableAuthsForSelector(ctx, selector, liveCandidates, provider, model, checkNow, schedulerAcross, opts.Headers)
@@ -2949,7 +2943,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 					errPick = &Error{Code: "auth_not_found", Message: "no auth available"}
 				}
 			}
-			if usesPrevalidatedCandidates(selector) {
+			if isBuiltInSelector(selector) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
 			m.warnLogAuthUnavailable(ctx, []string{provider}, model, opts, effectiveTried, errPick)
@@ -3301,7 +3295,6 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 	eligibility := authSelectionEligibilityForRequest(ctx, opts)
-	reserve := m.beginReserveSelection(opts)
 
 	providerSet := make(map[string]struct{}, len(providers))
 	for _, provider := range providers {
@@ -3373,13 +3366,10 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		}
 		_, used := tried[candidate.ID]
 		// Pinning restricts selection, not the eligible pool used for accounting.
-		if !reserve.excludes(candidate) && trackPinnedAccounting && !used {
+		if trackPinnedAccounting && !used {
 			accountingCandidates = append(accountingCandidates, candidate)
 		}
 		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
-			continue
-		}
-		if reserve.skips(candidate, used) {
 			continue
 		}
 		if trackTransientAffinity {
@@ -3392,7 +3382,8 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 	}
 	isAntigravityKeepalive := !isCountTokensOperationMetadata(opts.Metadata) && cliproxysession.IsAntigravityPromptCacheKeepalivePayload(opts.OriginalRequest) && hasAntigravityProvider(providers)
 	canInspectUnavailableAffinity := hasAffinity && affinitySelector != nil && (affinitySelector.rebindNeverForModel(model) || isAntigravityKeepalive) && (!pluginSchedulerActive || isAntigravityKeepalive)
-	if errHold := reserve.emptyPoolError(candidates); errHold != nil {
+	reserve, errHold := m.reservePickLocked(opts, &candidates, &accountingCandidates, &affinityCandidates)
+	if errHold != nil {
 		m.mu.RUnlock()
 		return nil, nil, "", errHold
 	}
@@ -3482,7 +3473,6 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 					return m.selectorGeneration.Load() == selectorGen
 				},
 				refreshCandidates: func(checkNow time.Time) ([]*Auth, []*Auth, map[string]struct{}, error) {
-					live := reserve.live()
 					m.mu.RLock()
 					liveCandidates := make([]*Auth, 0, len(m.auths))
 					liveAffinity := make([]*Auth, 0, len(m.auths))
@@ -3503,23 +3493,21 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 						if modelKey != "" && !m.authSupportsRouteModel(registryRef, cand, model) {
 							continue
 						}
-						_, used := effectiveTried[cand.ID]
-						if live.skips(cand, used) {
-							continue
-						}
 						liveAffinity = append(liveAffinity, cand)
-						if used {
+						if _, used := effectiveTried[cand.ID]; used {
 							continue
 						}
 						liveCandidates = append(liveCandidates, cand)
+					}
+					if errHold := reserve.refreshLocked(&liveCandidates, &liveAffinity); errHold != nil {
+						m.mu.RUnlock()
+						affinityCopy := cloneAuthSlice(liveAffinity)
+						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errHold
 					}
 					affinityCopy := cloneAuthSlice(liveAffinity)
 					if len(liveCandidates) == 0 {
 						m.mu.RUnlock()
 						freshTransient := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow)
-						if errHold := live.emptyPoolError(liveCandidates); errHold != nil {
-							return nil, affinityCopy, freshTransient, errHold
-						}
 						return nil, affinityCopy, freshTransient, &Error{Code: "auth_not_found", Message: "no auth available"}
 					}
 					_, freshSelectorAuths, errFresh := m.availableAuthsForSelector(ctx, selector, liveCandidates, "mixed", model, checkNow, schedulerAcross, opts.Headers)
@@ -3562,7 +3550,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 					errPick = &Error{Code: "auth_not_found", Message: "no auth available"}
 				}
 			}
-			if usesPrevalidatedCandidates(selector) {
+			if isBuiltInSelector(selector) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
 			m.warnLogAuthUnavailable(ctx, providers, model, opts, effectiveTried, errPick)

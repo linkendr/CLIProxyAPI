@@ -2446,7 +2446,6 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		wasTOSSkippedBefore = m.shouldSkipAntigravityTOSRefresh(auth)
 		policy := CredentialResultPolicy{DisableCooling: m.cooldownDisabledForAuth(auth), DevinModelLevelCooling: m.devinModelLevelCoolingEnabled(), TransientErrorCooldownSeconds: int(transientErrorCooldownSeconds.Load())}
 		effect := applyCredentialResult(ctx, auth, result, modelKey, now, responseHeaders, policy, rejectsToken, m.currentExecutionSeq)
-		m.countFailedResultLocked(auth.ID, result)
 		scheduleUnauthorizedRefresh, terminalAntigravityGrant = effect.scheduleUnauthorizedRefresh, effect.terminalAntigravityGrant
 		releasedCredentialQuota, appliedVerification = effect.releasedCredentialQuota, effect.appliedVerification
 		recheckRefresh = effect.recheckRefresh
@@ -2456,6 +2455,7 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		}
 		_ = m.persistLocked(ctx, auth)
 		authSnapshot = auth.Clone()
+		releaseMutation = m.recordReserveResultLocked(authSnapshot, result, releaseMutation)
 		if trackCooldownState {
 			cooldownRecordsAfter := m.cooldownStateRecordsForAuthLocked(auth, now)
 			cooldownStateChanged = !cooldownStateRecordsEqual(cooldownRecordsBefore, cooldownRecordsAfter)
@@ -2463,7 +2463,6 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 	}
 	m.mu.Unlock()
 	releaseMutation()
-	m.recordReserveResult(authSnapshot, result)
 	if authSnapshot != nil && !result.stateOnly && result.Success {
 		recordRemoteUpstreamSuccess(ctx, authSnapshot, result.Provider, result.startedAt, now)
 	}

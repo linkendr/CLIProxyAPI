@@ -483,7 +483,7 @@ type reserveCheck struct {
 // the wind-down. A wind-down request is marked with ReserveWindDownMetadataKey in
 // opts.Metadata (a stale mark from an earlier attempt is removed), so the Claude
 // executor adds the wrap-up note. It takes m.mu (read) to capture the Max logins, so the
-// caller must not hold m.mu; every pick path calls it before taking the lock.
+// caller must not hold m.mu; reserveCheckForLocked is the same for a caller that holds it.
 //
 // While the trigger is on, a caller that is not exempt gets:
 //   - a new prompt: refused (every Max login held, every other Claude credential without
@@ -494,12 +494,21 @@ type reserveCheck struct {
 //
 // Credit keys never serve such a caller (reserveWithholdsCredit).
 func (m *Manager) reserveCheckFor(opts cliproxyexecutor.Options) *reserveCheck {
+	return m.reserveCheckWith(opts, m.reserveMaxLogins)
+}
+
+// reserveCheckForLocked is reserveCheckFor for a caller that holds m.mu (read).
+func (m *Manager) reserveCheckForLocked(opts cliproxyexecutor.Options) *reserveCheck {
+	return m.reserveCheckWith(opts, m.reserveMaxLoginsLocked)
+}
+
+func (m *Manager) reserveCheckWith(opts cliproxyexecutor.Options, maxLogins func(now time.Time) []reserveLogin) *reserveCheck {
 	delete(opts.Metadata, ReserveWindDownMetadataKey)
 	check := m.reserveCallerCheck(opts.Metadata)
 	if check == nil || check.gate.hold {
 		return check
 	}
-	check.logins = m.reserveMaxLogins(check.now)
+	check.logins = maxLogins(check.now)
 	check.evaluate()
 	since := m.reserveTrigger.observe(check.everyHeld, check.now, check.gate.windDown)
 	if !check.everyHeld || check.gate.windDown <= 0 || !check.now.Before(since.Add(check.gate.windDown)) {
@@ -549,6 +558,11 @@ func isClaudeCreditKey(auth *Auth) bool {
 func (m *Manager) reserveMaxLogins(now time.Time) []reserveLogin {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.reserveMaxLoginsLocked(now)
+}
+
+// reserveMaxLoginsLocked is reserveMaxLogins for a caller that holds m.mu (read).
+func (m *Manager) reserveMaxLoginsLocked(now time.Time) []reserveLogin {
 	logins := make([]reserveLogin, 0, len(m.auths))
 	for _, auth := range m.auths {
 		if !isReserveMaxLogin(auth) {

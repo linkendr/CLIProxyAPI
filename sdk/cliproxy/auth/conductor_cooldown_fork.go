@@ -89,25 +89,28 @@ func (m *Manager) dropReserveReading(drop bool, authID string, keepAfter, now ti
 	return func() { m.syncQuotaState(now) }
 }
 
-// countFailedResultLocked counts a failed result of authID. The caller holds m.mu.
-func (m *Manager) countFailedResultLocked(authID string, result Result) {
-	if result.Success {
-		return
+// recordReserveResultLocked is markResult's one call into the reserve gate, made under
+// m.mu once the result is applied to the known auth whose clone is authSnapshot. It
+// counts a failed result now, in the same critical section as the cooldown it set, so
+// a usage read that compares failedResults sees the two together. It returns release
+// extended with the rest, which must run after m.mu and the auth's mutation lock are
+// released: the reserve readings of the response and the quota state file (for a
+// Claude credential or a Codex login). markResult calls the returned function where it
+// called release.
+func (m *Manager) recordReserveResultLocked(authSnapshot *Auth, result Result, release func()) func() {
+	if !result.Success {
+		if m.failedResults == nil {
+			m.failedResults = make(map[string]uint64)
+		}
+		m.failedResults[authSnapshot.ID]++
 	}
-	if m.failedResults == nil {
-		m.failedResults = make(map[string]uint64)
-	}
-	m.failedResults[authID]++
-}
-
-// recordReserveResult feeds a MarkResult outcome to the reserve gate and the quota state
-// file (after a response of a Claude credential or a Codex login). authSnapshot is nil
-// when the result named no known auth.
-func (m *Manager) recordReserveResult(authSnapshot *Auth, result Result) {
-	if authSnapshot != nil && !result.SkipQuotaObservation {
-		m.recordReserveReadings(authSnapshot)
-	}
-	if authSnapshot != nil && (isClaudeAuth(authSnapshot) || isCodexUsageLogin(authSnapshot)) {
-		m.syncQuotaState(time.Now())
+	return func() {
+		release()
+		if !result.SkipQuotaObservation {
+			m.recordReserveReadings(authSnapshot)
+		}
+		if isClaudeAuth(authSnapshot) || isCodexUsageLogin(authSnapshot) {
+			m.syncQuotaState(time.Now())
+		}
 	}
 }
