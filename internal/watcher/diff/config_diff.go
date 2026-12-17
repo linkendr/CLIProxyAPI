@@ -83,6 +83,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.MaxClientRetryAfterSeconds != newCfg.MaxClientRetryAfterSeconds {
 		changes = append(changes, fmt.Sprintf("max-client-retry-after-seconds: %d -> %d", oldCfg.MaxClientRetryAfterSeconds, newCfg.MaxClientRetryAfterSeconds))
 	}
+	if oldCfg.CooldownStatusCode != newCfg.CooldownStatusCode {
+		changes = append(changes, fmt.Sprintf("cooldown-status-code: %d -> %d", oldCfg.CooldownStatusCode, newCfg.CooldownStatusCode))
+	}
 	if oldCfg.DisableClaudeCloakMode != newCfg.DisableClaudeCloakMode {
 		changes = append(changes, fmt.Sprintf("disable-claude-cloak-mode: %t -> %t", oldCfg.DisableClaudeCloakMode, newCfg.DisableClaudeCloakMode))
 	}
