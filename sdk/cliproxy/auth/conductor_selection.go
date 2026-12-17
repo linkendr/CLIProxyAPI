@@ -2894,6 +2894,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 					return m.selectorGeneration.Load() == selectorGen
 				},
 				refreshCandidates: func(checkNow time.Time) ([]*Auth, []*Auth, map[string]struct{}, error) {
+					live := reserve.live()
 					m.mu.RLock()
 					liveCandidates := make([]*Auth, 0, len(m.auths))
 					liveAffinity := make([]*Auth, 0, len(m.auths))
@@ -2907,8 +2908,12 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 						if modelKey != "" && !m.authSupportsRouteModel(registryRef, cand, model) {
 							continue
 						}
+						_, used := effectiveTried[cand.ID]
+						if live.skips(cand, used) {
+							continue
+						}
 						liveAffinity = append(liveAffinity, cand)
-						if _, used := effectiveTried[cand.ID]; used {
+						if used {
 							continue
 						}
 						liveCandidates = append(liveCandidates, cand)
@@ -2917,6 +2922,9 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 					if len(liveCandidates) == 0 {
 						m.mu.RUnlock()
 						freshTransient := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow)
+						if errHold := live.emptyPoolError(liveCandidates); errHold != nil {
+							return nil, affinityCopy, freshTransient, errHold
+						}
 						return nil, affinityCopy, freshTransient, &Error{Code: "auth_not_found", Message: "no auth available"}
 					}
 					_, freshSelectorAuths, errFresh := m.availableAuthsForSelector(ctx, selector, liveCandidates, provider, model, checkNow, schedulerAcross, opts.Headers)
@@ -3474,6 +3482,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 					return m.selectorGeneration.Load() == selectorGen
 				},
 				refreshCandidates: func(checkNow time.Time) ([]*Auth, []*Auth, map[string]struct{}, error) {
+					live := reserve.live()
 					m.mu.RLock()
 					liveCandidates := make([]*Auth, 0, len(m.auths))
 					liveAffinity := make([]*Auth, 0, len(m.auths))
@@ -3494,8 +3503,12 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 						if modelKey != "" && !m.authSupportsRouteModel(registryRef, cand, model) {
 							continue
 						}
+						_, used := effectiveTried[cand.ID]
+						if live.skips(cand, used) {
+							continue
+						}
 						liveAffinity = append(liveAffinity, cand)
-						if _, used := effectiveTried[cand.ID]; used {
+						if used {
 							continue
 						}
 						liveCandidates = append(liveCandidates, cand)
@@ -3504,6 +3517,9 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 					if len(liveCandidates) == 0 {
 						m.mu.RUnlock()
 						freshTransient := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow)
+						if errHold := live.emptyPoolError(liveCandidates); errHold != nil {
+							return nil, affinityCopy, freshTransient, errHold
+						}
 						return nil, affinityCopy, freshTransient, &Error{Code: "auth_not_found", Message: "no auth available"}
 					}
 					_, freshSelectorAuths, errFresh := m.availableAuthsForSelector(ctx, selector, liveCandidates, "mixed", model, checkNow, schedulerAcross, opts.Headers)

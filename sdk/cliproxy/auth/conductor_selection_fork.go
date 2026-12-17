@@ -51,6 +51,9 @@ type reserveSelection struct {
 	// blocked is the gate's answer for the candidate excludes saw last.
 	// reserveCheck.blocks can update the hold book, so it runs once per candidate.
 	blocked bool
+
+	// removed holds the answer of excludes for each candidate it saw, for live.
+	removed map[string]bool
 }
 
 // beginReserveSelection evaluates the gate for one pick. It takes m.mu (read) through
@@ -69,11 +72,16 @@ func (r *reserveSelection) withholds(candidate *Auth) bool {
 // pool; the reserve gate does, as it does for unpinned requests.
 func (r *reserveSelection) excludes(candidate *Auth) bool {
 	r.blocked = false
-	if r.withholds(candidate) {
-		return true
+	excluded := r.withholds(candidate)
+	if !excluded {
+		r.blocked = r.check.blocks(candidate)
+		excluded = r.blocked
 	}
-	r.blocked = r.check.blocks(candidate)
-	return r.blocked
+	if r.removed == nil {
+		r.removed = make(map[string]bool)
+	}
+	r.removed[candidate.ID] = excluded
+	return excluded
 }
 
 // skips reports whether the pick must pass over candidate, the one excludes saw last.
@@ -97,6 +105,45 @@ func (r *reserveSelection) emptyPoolError(candidates []*Auth) error {
 		return nil
 	}
 	return r.check.holdError(r.gated)
+}
+
+// reserveLiveFilter is the reserve gate's part of a session-restore refresh
+// (sessionBindingRestoreLiveEvaluator.refreshCandidates in pickNextLegacy and
+// pickNextMixedLegacy). The refresh rebuilds the pool from m.auths after the pick, so it
+// drops what the pick dropped: a restore never offers a credit key or a gated
+// credential the pick withheld.
+type reserveLiveFilter struct {
+	pick  *reserveSelection
+	gated []*Auth
+}
+
+func (r *reserveSelection) live() *reserveLiveFilter {
+	return &reserveLiveFilter{pick: r}
+}
+
+// skips reports whether the refresh must pass over candidate. A candidate the pick saw
+// keeps the pick's answer; one added since is asked now. A gated candidate not yet tried
+// is kept for the hold refusal.
+func (f *reserveLiveFilter) skips(candidate *Auth, used bool) bool {
+	removed, seen := f.pick.removed[candidate.ID]
+	if !seen {
+		removed = f.pick.withholds(candidate) || f.pick.check.blocks(candidate)
+	}
+	if !removed {
+		return false
+	}
+	if !used && !f.pick.withholds(candidate) {
+		f.gated = append(f.gated, candidate)
+	}
+	return true
+}
+
+// emptyPoolError returns the hold refusal when the gate removed every refreshed candidate.
+func (f *reserveLiveFilter) emptyPoolError(candidates []*Auth) error {
+	if len(candidates) > 0 || len(f.gated) == 0 {
+		return nil
+	}
+	return f.pick.check.holdError(f.gated)
 }
 
 // pickNextMixed selects the credential of one attempt. At a quota dead end, where no Max
