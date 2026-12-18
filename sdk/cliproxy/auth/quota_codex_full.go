@@ -15,7 +15,7 @@ import (
 // when ChatGPT resets the window early. Two readings apply it:
 //
 //   - the response headers of a result, in markResult under the result's lock
-//     (applyCodexFullLocked, called by recordReserveResultLocked);
+//     (applyCodexFullLocked, called by recordQuotaResultLocked);
 //   - a dead-end usage read that lifts nothing (coolCodexAtFull).
 
 // codexFullDefaultWindow is the cooldown of a full window with neither a reset nor a known
@@ -57,7 +57,7 @@ func codexFullResult(authID string, until, now time.Time, source string) Result 
 }
 
 // applyCodexFullLocked cools a Codex login whose response headers show a main window at
-// 100%, inside markResult (recordReserveResultLocked) and under m.mu, so the result never
+// 100%, inside markResult (recordQuotaResultLocked) and under m.mu, so the result never
 // publishes the login as available. The observation counts as a failed result, also when
 // a longer cooldown is in place, so a usage read that started before it cannot lift the
 // cooldown. A longer cooldown is kept. A stale result never gets here: markResult rejects
