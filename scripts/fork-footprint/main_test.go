@@ -1,0 +1,260 @@
+package main
+
+import (
+	"bytes"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const baseGo = `package p
+
+// Old is removed by the fork.
+func Old() {}
+
+func Keep() int {
+	return 1
+}
+
+type T[K any] struct{}
+
+func (t *T[K]) M() {
+	_ = t
+}
+
+var v = 1
+`
+
+const headGo = `package p
+
+func Keep() int {
+	x := 2
+	return x
+}
+
+type T[K any] struct{}
+
+func (t *T[K]) M() {
+	_ = t
+	println()
+}
+
+var v = 2
+
+// New is added by the fork.
+func New() {}
+`
+
+// forkDiff is git's -U0 diff from the base tree (p.go = baseGo, README.md,
+// gone.txt) to the fork tree (p.go = headGo, README.md changed, gone.txt
+// deleted, fork.go added).
+const forkDiff = `diff --git a/README.md b/README.md
+index 1111111..2222222 100644
+--- a/README.md
++++ b/README.md
+@@ -2 +2 @@ upstream
+-old
++new
+diff --git a/fork.go b/fork.go
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/fork.go
+@@ -0,0 +1,2 @@
++package p
++--- not a header
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 4444444..0000000
+--- a/gone.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-a
+--- b
+diff --git a/p.go b/p.go
+index 5555555..6666666 100644
+--- a/p.go
++++ b/p.go
+@@ -3,3 +2,0 @@ package p
+-// Old is removed by the fork.
+-func Old() {}
+-
+@@ -7 +4,2 @@ func Keep() int {
+-	return 1
++	x := 2
++	return x
+@@ -13,0 +12 @@ func (t *T[K]) M() {
++	println()
+@@ -16 +15,4 @@ func (t *T[K]) M() {
+-var v = 1
++var v = 2
++
++// New is added by the fork.
++func New() {}
+`
+
+// wantCounts is the fork's footprint in forkDiff, counted by hand: removed
+// lines belong to base functions, added lines to HEAD functions, and the blank
+// lines and var v to p.go alone.
+var wantCounts = counts{
+	"README.md": 2,
+	"gone.txt":  2,
+	"p.go":      12,
+	"p.go:Old":  2,
+	"p.go:Keep": 3,
+	"p.go:T.M":  1,
+	"p.go:New":  2,
+}
+
+func TestFootprintCountsFilesAndFunctions(t *testing.T) {
+	diffs, err := parseDiff(forkDiff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range diffs {
+		if diffs[i].path != "p.go" {
+			continue
+		}
+		if diffs[i].baseFuncs, err = funcSpans("p.go", []byte(baseGo)); err != nil {
+			t.Fatal(err)
+		}
+		if diffs[i].headFuncs, err = funcSpans("p.go", []byte(headGo)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := footprint(diffs); !maps.Equal(got, wantCounts) {
+		t.Errorf("footprint = %v, want %v", got, wantCounts)
+	}
+}
+
+func TestFuncSpansRejectsBadGo(t *testing.T) {
+	if _, err := funcSpans("bad.go", []byte("package p\nfunc {")); err == nil {
+		t.Error("funcSpans accepted source that does not parse")
+	}
+}
+
+const fullBudget = "README.md\t2\ngone.txt\t2\np.go\t12\np.go:Keep\t3\np.go:New\t2\np.go:Old\t2\np.go:T.M\t1\n"
+
+const fullInventory = "# Fork inventory\n\n- `README.md`, `gone.txt`: docs.\n- `p.go`: Keep and New.\n"
+
+func TestRun(t *testing.T) {
+	repo := forkRepo(t)
+	budget := filepath.Join(repo, "budget.tsv")
+	inventory := filepath.Join(repo, "inventory.md")
+	args := []string{"-upstream", "upstream", "-budget", "budget.tsv", "-inventory", "inventory.md"}
+
+	runWith := func(t *testing.T, budgetText, inventoryText string, extra ...string) (int, string) {
+		t.Helper()
+		writeFile(t, budget, budgetText)
+		writeFile(t, inventory, inventoryText)
+		var out, errOut bytes.Buffer
+		code := run(repo, append(append([]string{}, args...), extra...), &out, &errOut)
+		return code, out.String() + errOut.String()
+	}
+
+	t.Run("write rewrites the budget from HEAD", func(t *testing.T) {
+		code, out := runWith(t, "stale\t9\n", fullInventory, "-write")
+		if code != 0 {
+			t.Fatalf("exit %d, want 0:\n%s", code, out)
+		}
+		data, err := os.ReadFile(budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != fullBudget {
+			t.Errorf("budget file:\n%s\nwant:\n%s", data, fullBudget)
+		}
+	})
+
+	t.Run("at budget passes", func(t *testing.T) {
+		code, out := runWith(t, fullBudget, fullInventory)
+		if code != 0 || strings.Contains(out, "FAIL") || strings.Contains(out, "note:") {
+			t.Errorf("exit %d, want 0 and no FAIL or note:\n%s", code, out)
+		}
+	})
+
+	t.Run("rise fails", func(t *testing.T) {
+		code, out := runWith(t, strings.Replace(fullBudget, "p.go:Keep\t3", "p.go:Keep\t2", 1), fullInventory)
+		if code != 1 || !strings.Contains(out, "  p.go:Keep: budget 2, now 3\n") {
+			t.Errorf("exit %d, want 1 with the p.go:Keep rise:\n%s", code, out)
+		}
+	})
+
+	t.Run("new key fails", func(t *testing.T) {
+		code, out := runWith(t, strings.Replace(fullBudget, "p.go:New\t2\n", "", 1), fullInventory)
+		if code != 1 || !strings.Contains(out, "  p.go:New: budget 0, now 2\n") {
+			t.Errorf("exit %d, want 1 with the new key p.go:New:\n%s", code, out)
+		}
+	})
+
+	t.Run("fall passes with a note", func(t *testing.T) {
+		code, out := runWith(t, fullBudget+"removed.go:F\t4\n", fullInventory)
+		if code != 0 || strings.Contains(out, "FAIL") ||
+			!strings.Contains(out, "lower it with -write") || !strings.Contains(out, "  removed.go:F: budget 4, now 0\n") {
+			t.Errorf("exit %d, want 0 with a note to lower removed.go:F:\n%s", code, out)
+		}
+	})
+
+	t.Run("file missing from the inventory fails", func(t *testing.T) {
+		code, out := runWith(t, fullBudget, "- `README.md`, `p.go`\n- gone.txt without backticks\n")
+		if code != 1 || !strings.Contains(out, "not named in inventory.md:\n  gone.txt\n") {
+			t.Errorf("exit %d, want 1 naming gone.txt:\n%s", code, out)
+		}
+	})
+
+	t.Run("missing inventory is an error", func(t *testing.T) {
+		writeFile(t, budget, fullBudget)
+		if err := os.Remove(inventory); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		if code := run(repo, args, &out, &errOut); code != 2 {
+			t.Errorf("exit %d, want 2:\n%s%s", code, out.String(), errOut.String())
+		}
+	})
+}
+
+// forkRepo builds a repository whose branch upstream holds the base tree of
+// forkDiff and whose HEAD is one fork commit on top of it.
+func forkRepo(t *testing.T) string {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q")
+	writeFile(t, filepath.Join(repo, "p.go"), baseGo)
+	writeFile(t, filepath.Join(repo, "README.md"), "upstream\nold\n")
+	writeFile(t, filepath.Join(repo, "gone.txt"), "a\n-- b\n")
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "base")
+	gitT(t, repo, "branch", "upstream")
+	writeFile(t, filepath.Join(repo, "p.go"), headGo)
+	writeFile(t, filepath.Join(repo, "README.md"), "upstream\nnew\n")
+	writeFile(t, filepath.Join(repo, "fork.go"), "package p\n--- not a header\n")
+	gitT(t, repo, "rm", "-q", "gone.txt")
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "fork")
+	return repo
+}
+
+func gitT(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

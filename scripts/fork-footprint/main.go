@@ -1,0 +1,454 @@
+// Command fork-footprint counts the fork's lines in upstream files, so that the
+// lines the daily upstream merge must carry cannot grow without a decision.
+// Fork lines are the lines `git diff -U0 <base> HEAD` adds plus those it
+// removes, where base is HEAD's merge base with -upstream (default
+// upstream/main), in files that exist at base. Each such file is a key (its
+// path), and so is each top-level Go function or method in it (path:Func or
+// path:Recv.Func, doc comment included): an added line counts for the function
+// that holds it at HEAD, a removed line for the one that held it at base. The
+// default run fails when a key is above its count in -budget (default
+// docs/fork-footprint.tsv, one key<TAB>count line per key, a missing key
+// counts 0) or when a file with fork lines is not named as a backticked path
+// in -inventory (default docs/fork-inventory.md). -write rewrites the budget
+// from HEAD's counts. Run it in the repository with
+// `go run ./scripts/fork-footprint [-write]`. Exit codes: 0 within budget or
+// after -write, 1 a check failed, 2 an error (flag, git, parse, missing file);
+// `go run` reports any nonzero code as 1, so build the binary to tell them apart.
+package main
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+func main() {
+	os.Exit(run(".", os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// counts maps a key (an upstream file path, or path:Func or path:Recv.Func)
+// to the fork's lines in it.
+type counts map[string]int
+
+// fileDiff is the fork's change to one upstream file: the base lines it
+// removes and the HEAD lines it adds, 1-based. For a .go file the function
+// spans of each side that has changed lines are filled in.
+type fileDiff struct {
+	path      string
+	removed   []int
+	added     []int
+	baseFuncs []funcSpan
+	headFuncs []funcSpan
+}
+
+// funcSpan is a top-level function or method and its lines, doc comment included.
+type funcSpan struct {
+	name        string
+	first, last int
+}
+
+// change is a key whose count differs from its budget.
+type change struct {
+	key         string
+	budget, now int
+}
+
+type options struct {
+	upstream, budget, inventory string
+	write                       bool
+}
+
+func run(dir string, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("fork-footprint", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var opt options
+	fs.StringVar(&opt.upstream, "upstream", "upstream/main", "upstream ref; the base is HEAD's merge base with it")
+	fs.StringVar(&opt.budget, "budget", "docs/fork-footprint.tsv", "budget file, one key<TAB>count line per key")
+	fs.StringVar(&opt.inventory, "inventory", "docs/fork-inventory.md", "file that must name each upstream file with fork lines")
+	fs.BoolVar(&opt.write, "write", false, "rewrite the budget file from HEAD's counts")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "fork-footprint: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	failed, err := execute(dir, opt, stdout)
+	if err != nil {
+		fmt.Fprintln(stderr, "fork-footprint:", err)
+		return 2
+	}
+	if failed {
+		return 1
+	}
+	return 0
+}
+
+func execute(dir string, opt options, out io.Writer) (failed bool, err error) {
+	top, err := git(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return false, err
+	}
+	root := strings.TrimSpace(string(top))
+	base, diffs, err := measure(root, opt.upstream)
+	if err != nil {
+		return false, err
+	}
+	now := footprint(diffs)
+	var files []string
+	total := 0
+	for _, d := range diffs {
+		if n := now[d.path]; n > 0 {
+			files = append(files, d.path)
+			total += n
+		}
+	}
+	sort.Strings(files)
+
+	inRepo := func(path string) string {
+		if filepath.IsAbs(path) {
+			return path
+		}
+		return filepath.Join(root, path)
+	}
+	budgetPath := inRepo(opt.budget)
+	if opt.write {
+		if err := os.WriteFile(budgetPath, []byte(formatBudget(now)), 0o644); err != nil {
+			return false, err
+		}
+		fmt.Fprintf(out, "fork footprint: %d lines in %d upstream files since %.10s; wrote %d keys to %s\n", total, len(files), base, len(now), opt.budget)
+		return false, nil
+	}
+	budget, err := readBudget(budgetPath)
+	if err != nil {
+		return false, err
+	}
+	inventory, err := os.ReadFile(inRepo(opt.inventory))
+	if err != nil {
+		return false, err
+	}
+
+	rises, falls := compare(budget, now)
+	missing := missingFromInventory(files, string(inventory))
+	fmt.Fprintf(out, "fork footprint: %d lines in %d upstream files since %.10s\n", total, len(files), base)
+	if len(rises) > 0 {
+		fmt.Fprintf(out, "FAIL above budget in %s (a key not in the file has budget 0):\n", opt.budget)
+		printChanges(out, rises)
+		fmt.Fprintln(out, "Move these lines out of upstream files, or raise the budget with -write and say why in the PR.")
+	}
+	if len(falls) > 0 {
+		fmt.Fprintf(out, "note: below budget in %s; lower it with -write:\n", opt.budget)
+		printChanges(out, falls)
+	}
+	if len(missing) > 0 {
+		fmt.Fprintf(out, "FAIL upstream files with fork lines not named in %s:\n", opt.inventory)
+		for _, path := range missing {
+			fmt.Fprintf(out, "  %s\n", path)
+		}
+	}
+	return len(rises) > 0 || len(missing) > 0, nil
+}
+
+func printChanges(out io.Writer, changes []change) {
+	for _, c := range changes {
+		fmt.Fprintf(out, "  %s: budget %d, now %d\n", c.key, c.budget, c.now)
+	}
+}
+
+// measure returns HEAD's merge base with upstream and the fork's change to
+// each upstream file, with function spans for .go files.
+func measure(root, upstream string) (string, []fileDiff, error) {
+	out, err := git(root, "merge-base", "HEAD", upstream)
+	if err != nil {
+		return "", nil, err
+	}
+	base := strings.TrimSpace(string(out))
+	out, err = git(root, "diff-tree", "-r", "-p", "-U0", "--no-renames", base, "HEAD")
+	if err != nil {
+		return "", nil, err
+	}
+	diffs, err := parseDiff(string(out))
+	if err != nil {
+		return "", nil, err
+	}
+	for i := range diffs {
+		d := &diffs[i]
+		if !strings.HasSuffix(d.path, ".go") {
+			continue
+		}
+		if len(d.removed) > 0 {
+			if d.baseFuncs, err = funcSpansAt(root, base, d.path); err != nil {
+				return "", nil, err
+			}
+		}
+		if len(d.added) > 0 {
+			if d.headFuncs, err = funcSpansAt(root, "HEAD", d.path); err != nil {
+				return "", nil, err
+			}
+		}
+	}
+	return base, diffs, nil
+}
+
+func funcSpansAt(root, rev, path string) ([]funcSpan, error) {
+	src, err := git(root, "cat-file", "blob", rev+":"+path)
+	if err != nil {
+		return nil, err
+	}
+	spans, err := funcSpans(path, src)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s at %.10s: %w", path, rev, err)
+	}
+	return spans, nil
+}
+
+func git(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+// parseDiff reads unified diff output into one fileDiff per file that exists
+// on the old side. Files the new side adds have no old side and are left out.
+func parseDiff(text string) ([]fileDiff, error) {
+	var diffs []fileDiff
+	cur := -1
+	inHunk := false
+	oldLine, newLine := 0, 0
+	for _, line := range strings.Split(text, "\n") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			cur, inHunk = -1, false
+		case !inHunk && strings.HasPrefix(line, "--- "):
+			path, ok, err := oldPath(line[len("--- "):])
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				diffs = append(diffs, fileDiff{path: path})
+				cur = len(diffs) - 1
+			}
+		case strings.HasPrefix(line, "@@ "):
+			var err error
+			if oldLine, newLine, err = hunkStarts(line); err != nil {
+				return nil, err
+			}
+			inHunk = true
+		case !inHunk || cur < 0 || line == "":
+		case line[0] == '-':
+			diffs[cur].removed = append(diffs[cur].removed, oldLine)
+			oldLine++
+		case line[0] == '+':
+			diffs[cur].added = append(diffs[cur].added, newLine)
+			newLine++
+		case line[0] == ' ':
+			oldLine++
+			newLine++
+		}
+	}
+	return diffs, nil
+}
+
+// oldPath reads the name on a "--- " line; ok is false for /dev/null.
+func oldPath(name string) (path string, ok bool, err error) {
+	name = strings.TrimSuffix(name, "\t")
+	if name == "/dev/null" {
+		return "", false, nil
+	}
+	if strings.HasPrefix(name, `"`) {
+		unquoted, err := strconv.Unquote(name)
+		if err != nil {
+			return "", false, fmt.Errorf("diff path %s: %w", name, err)
+		}
+		name = unquoted
+	}
+	path, ok = strings.CutPrefix(name, "a/")
+	if !ok {
+		return "", false, fmt.Errorf("diff path %q has no a/ prefix", name)
+	}
+	return path, true, nil
+}
+
+// hunkStarts reads the first old and new line of "@@ -o[,n] +o[,n] @@".
+func hunkStarts(line string) (oldStart, newStart int, err error) {
+	fields := strings.Fields(line)
+	if len(fields) < 3 || !strings.HasPrefix(fields[1], "-") || !strings.HasPrefix(fields[2], "+") {
+		return 0, 0, fmt.Errorf("bad hunk header %q", line)
+	}
+	oldText, _, _ := strings.Cut(fields[1][1:], ",")
+	newText, _, _ := strings.Cut(fields[2][1:], ",")
+	if oldStart, err = strconv.Atoi(oldText); err != nil {
+		return 0, 0, fmt.Errorf("bad hunk header %q", line)
+	}
+	if newStart, err = strconv.Atoi(newText); err != nil {
+		return 0, 0, fmt.Errorf("bad hunk header %q", line)
+	}
+	return oldStart, newStart, nil
+}
+
+// funcSpans lists the top-level functions and methods of a Go source file.
+func funcSpans(path string, src []byte) ([]funcSpan, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var spans []funcSpan
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		name := fn.Name.Name
+		if fn.Recv != nil && len(fn.Recv.List) > 0 {
+			name = recvName(fn.Recv.List[0].Type) + "." + name
+		}
+		start := fn.Pos()
+		if fn.Doc != nil {
+			start = fn.Doc.Pos()
+		}
+		spans = append(spans, funcSpan{name: name, first: fset.Position(start).Line, last: fset.Position(fn.End()).Line})
+	}
+	return spans, nil
+}
+
+// recvName is a receiver's type name without pointer or type parameters.
+func recvName(expr ast.Expr) string {
+	for {
+		switch e := expr.(type) {
+		case *ast.StarExpr:
+			expr = e.X
+		case *ast.ParenExpr:
+			expr = e.X
+		case *ast.IndexExpr:
+			expr = e.X
+		case *ast.IndexListExpr:
+			expr = e.X
+		default:
+			return types.ExprString(expr)
+		}
+	}
+}
+
+// footprint counts each changed line for its file and, when a function holds
+// it on its side of the diff, for that function.
+func footprint(diffs []fileDiff) counts {
+	c := counts{}
+	for _, d := range diffs {
+		tally := func(lines []int, funcs []funcSpan) {
+			for _, line := range lines {
+				c[d.path]++
+				for _, f := range funcs {
+					if f.first <= line && line <= f.last {
+						c[d.path+":"+f.name]++
+						break
+					}
+				}
+			}
+		}
+		tally(d.removed, d.baseFuncs)
+		tally(d.added, d.headFuncs)
+	}
+	return c
+}
+
+// compare returns, sorted by key, the keys above their budget and those below it.
+func compare(budget, now counts) (rises, falls []change) {
+	keys := map[string]bool{}
+	for k := range budget {
+		keys[k] = true
+	}
+	for k := range now {
+		keys[k] = true
+	}
+	for _, k := range sortedKeys(keys) {
+		c := change{key: k, budget: budget[k], now: now[k]}
+		switch {
+		case c.now > c.budget:
+			rises = append(rises, c)
+		case c.now < c.budget:
+			falls = append(falls, c)
+		}
+	}
+	return rises, falls
+}
+
+// missingFromInventory returns the files the inventory does not name as a
+// backticked path.
+func missingFromInventory(files []string, inventory string) []string {
+	named := map[string]bool{}
+	for _, line := range strings.Split(inventory, "\n") {
+		parts := strings.Split(line, "`")
+		for i := 1; i < len(parts); i += 2 {
+			named[parts[i]] = true
+		}
+	}
+	var missing []string
+	for _, f := range files {
+		if !named[f] {
+			missing = append(missing, f)
+		}
+	}
+	return missing
+}
+
+func readBudget(path string) (counts, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	c := counts{}
+	for i, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		key, num, ok := strings.Cut(line, "\t")
+		n, err := strconv.Atoi(num)
+		if !ok || err != nil {
+			return nil, fmt.Errorf("%s:%d: want key<TAB>count, got %q", path, i+1, line)
+		}
+		if _, dup := c[key]; dup {
+			return nil, fmt.Errorf("%s:%d: key %s appears twice", path, i+1, key)
+		}
+		c[key] = n
+	}
+	return c, nil
+}
+
+func formatBudget(c counts) string {
+	var b strings.Builder
+	for _, k := range sortedKeys(c) {
+		fmt.Fprintf(&b, "%s\t%d\n", k, c[k])
+	}
+	return b.String()
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
