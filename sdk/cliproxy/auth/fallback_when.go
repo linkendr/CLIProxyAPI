@@ -7,6 +7,10 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 )
 
+// AttributeFallbackWhen is the auth attribute that holds a Claude API key's
+// fallback-when mode.
+const AttributeFallbackWhen = "fallback_when"
+
 // FallbackWhenModelLimit is the AttributeFallbackWhen value for a credential that
 // serves a model only while every higher-priority credential supporting that model
 // is blocked for it by a model-scoped limit.

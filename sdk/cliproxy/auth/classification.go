@@ -19,7 +19,6 @@ const (
 	AttributeCodexDisableCloaking        = "codex_disable_cloaking"
 	AttributeCodexDisableImageGeneration = "codex_disable_image_generation"
 	AttributeConfigIndex                 = "config_index"
-	AttributeFallbackWhen                = "fallback_when"
 	AttributeHTTPToWebsockets            = "http_to_websockets"
 	AttributePath                        = "path"
 	AttributeRuntimeOnly                 = "runtime_only"
