@@ -50,46 +50,54 @@ type reservePick struct {
 
 // reservePickLocked is the pick's one call into the reserve gate, after its candidate
 // loop. It removes the credit keys withheld from the caller and the gated credentials
-// from the selection pool, the pinned-accounting pool and the affinity pool, and
-// returns the hold refusal when the gate emptied the selection pool. The pick keeps
-// the returned reservePick for its session-restore refresh (refreshLocked). The
-// caller holds m.mu (read).
+// from the pinned-accounting pool, then from the selection and affinity pools
+// (filterLocked). The pick keeps the returned reservePick for its session-restore
+// refresh (refreshLocked). The caller holds m.mu (read).
 func (m *Manager) reservePickLocked(opts cliproxyexecutor.Options, candidates, accounting, affinity *[]*Auth) (*reservePick, error) {
 	pick := &reservePick{check: m.reserveCheckForLocked(opts), removed: make(map[string]bool)}
 	pick.creditWithheld = m.reserveWithholdsCredit(opts.Metadata)
-	*accounting = pick.keep(*accounting, nil)
-	*affinity = pick.keep(*affinity, nil)
-	var gated []*Auth
-	*candidates = pick.keep(*candidates, &gated)
-	return pick, pick.holdError(*candidates, gated)
+	*accounting, _ = pick.keep(*accounting)
+	return pick, pick.filterLocked(candidates, affinity)
 }
 
-// refreshLocked is reservePickLocked for a session-restore refresh
+// refreshLocked is filterLocked for a session-restore refresh
 // (sessionBindingRestoreLiveEvaluator.refreshCandidates), which rebuilds the pools from
 // m.auths after the pick: it drops what the pick dropped, so a restore never offers a
 // credit key or a gated credential the pick withheld. A candidate the pick did not ask
 // (one added since, or one the pick's loop passed over as tried) is asked now, with the
-// pick's check. The caller holds m.mu (read).
-func (p *reservePick) refreshLocked(candidates, affinity *[]*Auth) error {
-	*affinity = p.keep(*affinity, nil)
+// pick's check. With the hold refusal it also returns a copy of the affinity pool for
+// the refusal, taken here because the caller holds m.mu (read): MarkResult writes the
+// live credentials once the caller releases it.
+func (p *reservePick) refreshLocked(candidates, affinity *[]*Auth) ([]*Auth, error) {
+	if errHold := p.filterLocked(candidates, affinity); errHold != nil {
+		return cloneAuthSlice(*affinity), errHold
+	}
+	return nil, nil
+}
+
+// filterLocked removes what the gate keeps from the caller from the selection and
+// affinity pools, and returns the hold refusal when that emptied the selection pool.
+// The caller holds m.mu (read).
+func (p *reservePick) filterLocked(candidates, affinity *[]*Auth) error {
+	*affinity, _ = p.keep(*affinity)
 	var gated []*Auth
-	*candidates = p.keep(*candidates, &gated)
+	*candidates, gated = p.keep(*candidates)
 	return p.holdError(*candidates, gated)
 }
 
-// keep filters pool in place to the candidates the gate leaves to the caller. With
-// gated set, it collects the removed candidates that are not withheld credit keys, for
-// the hold refusal.
-func (p *reservePick) keep(pool []*Auth, gated *[]*Auth) []*Auth {
-	kept := pool[:0]
+// keep filters pool in place to the candidates the gate leaves to the caller. It also
+// returns the removed candidates that are not withheld credit keys, for the hold
+// refusal.
+func (p *reservePick) keep(pool []*Auth) (kept, gated []*Auth) {
+	kept = pool[:0]
 	for _, candidate := range pool {
 		if !p.removes(candidate) {
 			kept = append(kept, candidate)
-		} else if gated != nil && !p.withholds(candidate) {
-			*gated = append(*gated, candidate)
+		} else if !p.withholds(candidate) {
+			gated = append(gated, candidate)
 		}
 	}
-	return kept
+	return kept, gated
 }
 
 // removes reports whether the gate keeps candidate from the caller: a withheld credit

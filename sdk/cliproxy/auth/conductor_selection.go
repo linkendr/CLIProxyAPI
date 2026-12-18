@@ -2910,10 +2910,9 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 						}
 						liveCandidates = append(liveCandidates, cand)
 					}
-					if errHold := reserve.refreshLocked(&liveCandidates, &liveAffinity); errHold != nil {
-						affinityCopy := cloneAuthSlice(liveAffinity)
+					if affinityCopy, errRefresh := reserve.refreshLocked(&liveCandidates, &liveAffinity); errRefresh != nil {
 						m.mu.RUnlock()
-						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errHold
+						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errRefresh
 					}
 					affinityCopy := cloneAuthSlice(liveAffinity)
 					if len(liveCandidates) == 0 {
@@ -3499,10 +3498,9 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 						}
 						liveCandidates = append(liveCandidates, cand)
 					}
-					if errHold := reserve.refreshLocked(&liveCandidates, &liveAffinity); errHold != nil {
-						affinityCopy := cloneAuthSlice(liveAffinity)
+					if affinityCopy, errRefresh := reserve.refreshLocked(&liveCandidates, &liveAffinity); errRefresh != nil {
 						m.mu.RUnlock()
-						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errHold
+						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errRefresh
 					}
 					affinityCopy := cloneAuthSlice(liveAffinity)
 					if len(liveCandidates) == 0 {
