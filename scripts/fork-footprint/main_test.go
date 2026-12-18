@@ -241,6 +241,15 @@ func TestRun(t *testing.T) {
 			want:      unnamed + "  p.go:T.M\n",
 		},
 		{
+			name:      "table without outer pipes passes",
+			inventory: withoutOuterPipes(fullInventory),
+		},
+		{
+			name:      "pipe in prose is not a hook row",
+			inventory: strings.Replace(fullInventory, "| `gone.txt` | Deleted. |\n", "", 1) + "\n`gone.txt` | deleted.\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
 			name:      "bare method name passes",
 			inventory: strings.Replace(fullInventory, "`T.M`", "`M`", 1),
 		},
@@ -329,4 +338,15 @@ func writeFile(t *testing.T, path, text string) {
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// withoutOuterPipes drops the leading and trailing pipe of each table line.
+func withoutOuterPipes(markdown string) string {
+	lines := strings.Split(markdown, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "|") && strings.HasSuffix(line, "|") {
+			lines[i] = strings.TrimSpace(line[1 : len(line)-1])
+		}
+	}
+	return strings.Join(lines, "\n")
 }

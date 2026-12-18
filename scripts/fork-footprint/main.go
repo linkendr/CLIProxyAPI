@@ -10,8 +10,9 @@
 // docs/fork-footprint.tsv, one key<TAB>count line per key, a missing key
 // counts 0), and when -inventory (default docs/fork-inventory.md) lacks a hook
 // row for a file with fork lines or does not name a function with fork lines
-// in that file's rows. A hook row is a Markdown table row: the backticked
-// tokens of its first cell are paths, and those of its other cells are names
+// in that file's rows. A hook row is a body row of a Markdown table, with or
+// without outer pipes: the backticked tokens of its first cell are paths, and
+// those of its other cells are names
 // that each of those paths gets. A function key path:Recv.Func is named by
 // Recv.Func or by Func. The inventory check reads HEAD's counts, which equal
 // the budget's at a head within budget. -write rewrites the budget from
@@ -411,16 +412,24 @@ func compare(budget, now counts) (rises, falls []change) {
 	return rises, falls
 }
 
-// hookRows maps each path named in the first cell of an inventory table row
-// to the names in the other cells of all its rows. Header and separator rows
-// have no backticked path and add nothing.
+// hookRows maps each path named in the first cell of an inventory table's body
+// row to the names in the other cells of all its rows. A table is a header row,
+// a delimiter row (---|---) and the rows after them up to a line with no pipe;
+// the outer pipes of a row are optional.
 func hookRows(inventory string) map[string]map[string]bool {
 	rows := map[string]map[string]bool{}
-	for _, line := range strings.Split(inventory, "\n") {
-		if !strings.HasPrefix(line, "|") {
+	lines := strings.Split(inventory, "\n")
+	inBody := false
+	for i, line := range lines {
+		cells := tableCells(line)
+		switch {
+		case cells == nil:
+			inBody = false
+			continue
+		case !inBody:
+			inBody = i > 0 && tableCells(lines[i-1]) != nil && isDelimiterRow(cells)
 			continue
 		}
-		cells := strings.Split(line, "|")[1:]
 		var names []string
 		for _, cell := range cells[1:] {
 			names = append(names, backticked(cell)...)
@@ -435,6 +444,28 @@ func hookRows(inventory string) map[string]map[string]bool {
 		}
 	}
 	return rows
+}
+
+// tableCells splits a Markdown table row into its cells, with or without its
+// outer pipes; nil for a line with no pipe.
+func tableCells(line string) []string {
+	line = strings.TrimSpace(line)
+	if !strings.Contains(line, "|") {
+		return nil
+	}
+	line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
+	return strings.Split(line, "|")
+}
+
+// isDelimiterRow reports whether each cell is dashes with optional alignment colons.
+func isDelimiterRow(cells []string) bool {
+	for _, cell := range cells {
+		dashes := strings.Trim(strings.TrimSpace(cell), ":")
+		if dashes == "" || strings.Trim(dashes, "-") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // backticked returns the text between each pair of backticks.
