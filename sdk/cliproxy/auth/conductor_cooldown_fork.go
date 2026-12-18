@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -89,21 +90,26 @@ func (m *Manager) dropReserveReading(drop bool, authID string, keepAfter, now ti
 	return func() { m.syncQuotaState(now) }
 }
 
-// recordReserveResultLocked is markResult's one call into the reserve gate, made under
-// m.mu once the result is applied to the known auth whose clone is authSnapshot. It
-// counts a failed result now, in the same critical section as the cooldown it set, so
-// a usage read that compares failedResults sees the two together. It returns release
-// extended with the rest, which must run after m.mu and the auth's mutation lock are
-// released: the reserve readings of the response and the quota state file (for a
-// Claude credential or a Codex login). The caller replaces release with the returned
-// function and calls it after it unlocks m.mu.
-func (m *Manager) recordReserveResultLocked(authSnapshot *Auth, result Result, release func()) func() {
+// recordQuotaResultLocked is markResult's one call into the fork's quota state, made
+// under m.mu once the result is applied to auth and before markResult persists auth and
+// clones it into *snapshot. It counts a failed result now, in the same critical section
+// as the cooldown it set, so a usage read that compares failedResults sees the two
+// together, and cools a Codex login whose response headers show a full main window
+// (applyCodexFullLocked). It returns release extended with the rest, which must run after
+// m.mu and the auth's mutation lock are released: the reserve readings of the response and
+// the quota state file (for a Claude credential or a Codex login), both read from
+// *snapshot. The caller replaces release with the returned function and calls it after it
+// unlocks m.mu.
+func (m *Manager) recordQuotaResultLocked(ctx context.Context, auth *Auth, result *Result, modelKey string, now time.Time, policy CredentialResultPolicy, headers http.Header, snapshot **Auth, release func()) func() {
 	if !result.Success {
-		m.countFailedResultLocked(authSnapshot.ID)
+		m.countFailedResultLocked(auth.ID)
 	}
+	m.applyCodexFullLocked(ctx, auth, result, modelKey, now, policy, headers)
+	skipObservation := result.SkipQuotaObservation
 	return func() {
 		release()
-		if !result.SkipQuotaObservation {
+		authSnapshot := *snapshot
+		if !skipObservation {
 			m.recordReserveReadings(authSnapshot)
 		}
 		if isClaudeAuth(authSnapshot) || isCodexUsageLogin(authSnapshot) {
