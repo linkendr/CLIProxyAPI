@@ -84,11 +84,12 @@ func TestSessionRestoreRefreshHoldClonesUnderLock(t *testing.T) {
 	}
 }
 
-// The single-provider pick (pickNextLegacy) has the same refresh hold branch, but the gate
-// never reaches it: on a Claude route it either removes every candidate at the pick,
-// which refuses before the restore lookup, or blocks nothing, and the refresh asks with
-// the pick's check. So the race test above runs only the mixed pick. If this test fails,
-// the single-provider refresh can refuse too and needs the race test of its own.
+// The single-provider pick (pickNextLegacy) has the same refresh hold branch. In the
+// usual cases the gate does not reach it on a Claude route: it either removes every
+// candidate at the pick, which refuses before the restore lookup, or blocks nothing, and
+// the refresh asks with the pick's check. This test pins those cases. The race test above
+// runs only the mixed pick; both picks take the refusal's clone in refreshLocked, under
+// m.mu, so the single-provider refresh has the same order.
 func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 	cases := []struct {
 		name   string

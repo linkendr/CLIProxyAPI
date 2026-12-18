@@ -96,13 +96,13 @@ func (m *Manager) dropReserveReading(drop bool, authID string, keepAfter, now ti
 // clones it into *snapshot. It counts a failed result now, in the same critical section
 // as the cooldown it set, so a usage read that compares failedResults sees the two
 // together, and cools a Codex login whose response headers show a full main window
-// (applyCodexFullLocked, which takes ctx, modelKey, now, policy and headers). It returns
-// release extended with the rest, which must run after m.mu and the auth's mutation lock
-// are released: the reserve readings of the response and the quota state file (for a
-// Claude credential or a Codex login), both read from *snapshot. The caller replaces
-// release with the returned function and calls it after it unlocks m.mu. The returned
-// function does its work once, however often it is called: markResult's deferred release
-// may run it again.
+// (applyCodexFullLocked). It returns release extended with the rest, which must run after
+// m.mu and the auth's mutation lock are released: the reserve readings of the response
+// and the quota state file (for a Claude credential or a Codex login), both read from
+// *snapshot. The caller replaces release with the returned function and calls it after it
+// unlocks m.mu. The returned function does its work once, however often it is called:
+// markResult's defer holds the first release today, but a defer of the variable would
+// call the returned function a second time.
 func (m *Manager) recordQuotaResultLocked(ctx context.Context, auth *Auth, result *Result, modelKey string, now time.Time, policy CredentialResultPolicy, headers http.Header, snapshot **Auth, release func()) func() {
 	if !result.Success {
 		m.countFailedResultLocked(auth.ID)
