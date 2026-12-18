@@ -128,7 +128,6 @@ func buildV8Paths() []configPath {
 		{"max-retry-interval", "routing.retry.max-retry-interval"},
 		{"disable-cooling", "routing.cooldown.disable-cooling"}, {"save-cooldown-status", "routing.cooldown.save-cooldown-status"},
 		{"transient-error-cooldown-seconds", "routing.cooldown.transient-error-cooldown-seconds"},
-		{"max-client-retry-after-seconds", "routing.cooldown.max-client-retry-after-seconds"},
 		{"cooldown-status-code", "routing.cooldown.status-code"},
 		{"proxy-url", "requests.proxy-url"}, {"tls-handshake-timeout-seconds", "requests.tls-handshake-timeout-seconds"}, {"passthrough-headers", "requests.passthrough-headers"},
 		{"nonstream-keepalive-interval", "requests.nonstream-keepalive-interval"}, {"streaming", "requests.streaming"}, {"payload", "requests.payload"},
@@ -142,6 +141,7 @@ func buildV8Paths() []configPath {
 		{"usage-statistics-enabled", "observability.usage.usage-statistics-enabled"},
 		{"redis-usage-queue-retention-seconds", "observability.usage.redis-usage-queue-retention-seconds"}, {"pprof", "observability.pprof"},
 	}
+	prefixes = append(prefixes, forkV8Prefixes...)
 	for _, path := range CredentialConfigPaths() {
 		prefixes = append(prefixes, configPath{path.Legacy, path.Path})
 	}
@@ -442,6 +442,9 @@ func IsAllowedV8GroupField(provider, field string) bool {
 
 // ExpandV8Groups validates credential groups and merges key overrides.
 func ExpandV8Groups(groups *yaml.Node, provider string) (*yaml.Node, error) {
+	if err := validateForkV8Groups(groups, provider); err != nil {
+		return nil, err
+	}
 	if groups.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("api-keys.%s must be a list", provider)
 	}
@@ -482,9 +485,6 @@ func ExpandV8Groups(groups *yaml.Node, provider string) (*yaml.Node, error) {
 			if field != "name" && field != "base-url" && field != "keys" && !IsAllowedV8GroupField(provider, field) {
 				return nil, fmt.Errorf("api-keys.%s: unsupported group field %s", provider, field)
 			}
-			if field == "fallback-when" && provider != "claude" {
-				return nil, fmt.Errorf("api-keys.%s: unsupported group field %s", provider, field)
-			}
 		}
 		for _, key := range keys.Content {
 			if key.Kind != yaml.MappingNode {
@@ -492,9 +492,6 @@ func ExpandV8Groups(groups *yaml.Node, provider string) (*yaml.Node, error) {
 			}
 			if yamlPath(key, "base-url") != nil {
 				return nil, fmt.Errorf("api-keys.%s: base-url belongs to the group", provider)
-			}
-			if provider != "claude" && yamlPath(key, "fallback-when") != nil {
-				return nil, fmt.Errorf("api-keys.%s: fallback-when is only supported for claude", provider)
 			}
 			item := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 			for i := 0; i < len(group.Content); i += 2 {

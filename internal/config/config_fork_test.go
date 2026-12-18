@@ -41,3 +41,23 @@ func TestForkConfigJSONKeys(t *testing.T) {
 		t.Fatal("fork keys did not decode from the JSON")
 	}
 }
+
+// max-client-retry-after-seconds lives at routing.cooldown in the v8 layout and at the
+// top level in the legacy layout; both reach the same field.
+func TestForkConfigMaxClientRetryAfterLayouts(t *testing.T) {
+	for name, raw := range map[string]string{
+		"v8":     "routing:\n  cooldown:\n    max-client-retry-after-seconds: 30\n",
+		"legacy": "max-client-retry-after-seconds: 30\n",
+	} {
+		cfg, err := ParseConfigBytes([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if cfg.MaxClientRetryAfterSeconds != 30 {
+			t.Fatalf("%s: max-client-retry-after-seconds = %d, want 30", name, cfg.MaxClientRetryAfterSeconds)
+		}
+	}
+	if err := ValidateV8Config([]byte("routing:\n  cooldown:\n    max-client-retry-after-seconds: 30\n")); err != nil {
+		t.Fatalf("v8 layout rejected: %v", err)
+	}
+}
