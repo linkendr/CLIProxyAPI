@@ -176,6 +176,13 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("CRLF budget is read", func(t *testing.T) {
+		code, out := runWith(t, strings.ReplaceAll(fullBudget, "\n", "\r\n"), fullInventory)
+		if code != 0 || strings.Contains(out, "FAIL") || strings.Contains(out, "note:") {
+			t.Errorf("exit %d, want 0 and no FAIL or note:\n%s", code, out)
+		}
+	})
+
 	t.Run("rise fails", func(t *testing.T) {
 		code, out := runWith(t, strings.Replace(fullBudget, "p.go:Keep\t3", "p.go:Keep\t2", 1), fullInventory)
 		if code != 1 || !strings.Contains(out, "  p.go:Keep: budget 2, now 3\n") {
@@ -202,6 +209,19 @@ func TestRun(t *testing.T) {
 		code, out := runWith(t, fullBudget, "- `README.md`, `p.go`\n- gone.txt without backticks\n")
 		if code != 1 || !strings.Contains(out, "not named in inventory.md:\n  gone.txt\n") {
 			t.Errorf("exit %d, want 1 naming gone.txt:\n%s", code, out)
+		}
+	})
+
+	t.Run("missing upstream ref is an error that says how to add it", func(t *testing.T) {
+		writeFile(t, budget, fullBudget)
+		writeFile(t, inventory, fullInventory)
+		var out, errOut bytes.Buffer
+		code := run(repo, []string{"-budget", "budget.tsv", "-inventory", "inventory.md"}, &out, &errOut)
+		msg := errOut.String()
+		if code != 2 || !strings.Contains(msg, "upstream ref upstream/main does not resolve") ||
+			!strings.Contains(msg, "git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git") ||
+			!strings.Contains(msg, "git fetch upstream main") || !strings.Contains(msg, "-upstream <ref>") {
+			t.Errorf("exit %d, want 2 naming upstream/main and how to add it:\n%s%s", code, out.String(), msg)
 		}
 	})
 

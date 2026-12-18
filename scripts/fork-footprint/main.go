@@ -12,7 +12,8 @@
 // in -inventory (default docs/fork-inventory.md). -write rewrites the budget
 // from HEAD's counts. Run it in the repository with
 // `go run ./scripts/fork-footprint [-write]`. Exit codes: 0 within budget or
-// after -write, 1 a check failed, 2 an error (flag, git, parse, missing file);
+// after -write, 1 a check failed, 2 an error (flag, git, parse, missing file,
+// an -upstream ref the clone does not have);
 // `go run` reports any nonzero code as 1, so build the binary to tell them apart.
 package main
 
@@ -128,8 +129,8 @@ func execute(dir string, opt options, out io.Writer) (failed bool, err error) {
 	}
 	budgetPath := inRepo(opt.budget)
 	if opt.write {
-		if err := os.WriteFile(budgetPath, []byte(formatBudget(now)), 0o644); err != nil {
-			return false, err
+		if errWrite := os.WriteFile(budgetPath, []byte(formatBudget(now)), 0o644); errWrite != nil {
+			return false, errWrite
 		}
 		fmt.Fprintf(out, "fork footprint: %d lines in %d upstream files since %.10s; wrote %d keys to %s\n", total, len(files), base, len(now), opt.budget)
 		return false, nil
@@ -173,6 +174,9 @@ func printChanges(out io.Writer, changes []change) {
 // measure returns HEAD's merge base with upstream and the fork's change to
 // each upstream file, with function spans for .go files.
 func measure(root, upstream string) (string, []fileDiff, error) {
+	if _, err := git(root, "rev-parse", "--verify", "--quiet", upstream+"^{commit}"); err != nil {
+		return "", nil, fmt.Errorf("upstream ref %s does not resolve: this clone has no such ref. Add it with `git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git` then `git fetch upstream main`, or pass -upstream <ref>", upstream)
+	}
 	out, err := git(root, "merge-base", "HEAD", upstream)
 	if err != nil {
 		return "", nil, err
@@ -277,9 +281,9 @@ func oldPath(name string) (path string, ok bool, err error) {
 		return "", false, nil
 	}
 	if strings.HasPrefix(name, `"`) {
-		unquoted, err := strconv.Unquote(name)
-		if err != nil {
-			return "", false, fmt.Errorf("diff path %s: %w", name, err)
+		unquoted, errUnquote := strconv.Unquote(name)
+		if errUnquote != nil {
+			return "", false, fmt.Errorf("diff path %s: %w", name, errUnquote)
 		}
 		name = unquoted
 	}
@@ -420,12 +424,13 @@ func readBudget(path string) (counts, error) {
 	}
 	c := counts{}
 	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r") // a Windows checkout with core.autocrlf; -write writes LF
 		if line == "" {
 			continue
 		}
 		key, num, ok := strings.Cut(line, "\t")
-		n, err := strconv.Atoi(num)
-		if !ok || err != nil {
+		n, errAtoi := strconv.Atoi(num)
+		if !ok || errAtoi != nil {
 			return nil, fmt.Errorf("%s:%d: want key<TAB>count, got %q", path, i+1, line)
 		}
 		if _, dup := c[key]; dup {
