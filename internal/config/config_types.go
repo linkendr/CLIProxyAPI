@@ -858,7 +858,7 @@ type RoutingConfig struct {
 	// Supported values: "round-robin" (default), "weighted-round-robin", "fill-first".
 	Strategy string `yaml:"strategy,omitempty" json:"strategy,omitempty"`
 
-	// ForkRoutingConfig holds the fork's routing settings (config_fork.go).
+	// ForkRoutingConfig holds the fork's routing settings; the fork's Strategy also accepts "earliest-reset" and "pace" (see config_fork.go).
 	ForkRoutingConfig `yaml:",inline"`
 
 	// SessionAffinity enables universal session-sticky routing for all clients.
