@@ -198,13 +198,7 @@ access:
 
 # Routing strategy for selecting credentials when multiple match.
 routing:
-  strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first, earliest-reset, pace
-  # earliest-reset picks the available credential whose usage-limit window resets soonest, so quota
-  # is spent before it resets and the other credentials stay fresh. Reset times come from the last
-  # upstream response (Claude anthropic-ratelimit-unified-*-reset, Codex x-codex-primary/secondary-
-  # reset-after-seconds and reset-at) and from active cooldowns; they are kept in memory only, so
-  # they are unknown after a restart until each credential serves a request. Credentials with no
-  # known reset sort last, and credentials resetting in the same second rotate round-robin.
+  strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first
   # weighted-round-robin uses each credential's integer weight (default 1, maximum 1,000,000).
   # Non-positive weights exclude the credential while this strategy is active.
   # Sticky requests (including inherited and LCP bindings) also consume weighted credits
@@ -221,22 +215,6 @@ routing:
   # In Home mode, compatible Home versions charge retained WS turns from usage after completion;
   # CPA preserves the retained credential and concurrency slot instead of redispatching each turn.
   # For OAuth/file credentials, add a top-level numeric "weight" field to the auth JSON.
-  # pace spreads each Claude credential's weekly quota over the time left in its window: it picks
-  # the credential with the most remaining quota per remaining hour, (1 - utilization) / hours to
-  # reset, from anthropic-ratelimit-unified-7d-* and, for models that report it (Fable), the
-  # model-scoped 7d_oi window (the lower pace of the two counts). A credential whose weekly reset
-  # is within override-hours, and that has quota left, is spent first (earliest reset wins).
-  # A credential with no weekly reading yet is probed once, then ranks behind known ones.
-  # Providers without these headers rotate round-robin. Switch back with strategy: earliest-reset.
-  # Tuning for strategy: pace; ignored by the other strategies. Unknown keys are rejected.
-  pace:
-    # Hours before a weekly reset at which a credential is spent first. 0 turns this off.
-    # Default: 24. Range: 0-168.
-    override-hours: 24
-    # Keep the credential picked last while its pace is at least the best pace / (1 + margin),
-    # so routing does not flap between near-equal credentials. 0 always moves to the best.
-    # Default: 0.10. Range: 0-1.
-    switch-margin: 0.10
   # Enable universal session-sticky routing for all clients.
   # Explicit Claude Code, Codex, OpenCode, pi, and generic (X-Session-ID) session headers
   # are preferred, followed by prompt_cache_key, Responses conversation IDs, legacy body IDs,
@@ -318,13 +296,6 @@ routing:
     # Cooldown duration in seconds for transient upstream errors (408/500/502/503/504/520-526).
     # Set to 0 to keep the legacy 60-second cooldown; set to -1 to disable transient error cooldowns.
     transient-error-cooldown-seconds: 0
-
-    # Upper bound in seconds for the Retry-After header on OpenAI-compatible responses
-    # (/v1/chat/completions, /v1/completions, /v1/responses and related routes, including
-    # streaming and the Responses websocket error event). Clients such as OpenCode sleep for the
-    # whole Retry-After value, so a multi-day cooldown looks like a hang. 0 disables the cap.
-    # Claude routes (/v1/messages) always keep the real value. The error body keeps the real reset time.
-    max-client-retry-after-seconds: 0
 
     # HTTP status code returned to clients when all eligible credentials for a model are cooling down.
     # Set to 0 (default) to keep HTTP 429; values in 400-599 are honored as-is (e.g. 529 for Claude Code overloaded retries).
@@ -981,21 +952,6 @@ upstream:
 #         - api-key: "sk-atSM..."
 #           weight: 5 # optional: weighted-round-robin share; omitted defaults to 1; maximum 1,000,000
 #           rebuild-mid-system-message: false # optional: default is false; when true, move messages with role "system" into the top-level Claude system field
-#           # fallback-when (optional; claude only, key or group field): "model-limit" makes this key a conditional
-#           # fallback. It serves a model only while every higher-priority credential that supports that model is
-#           # blocked for THAT model by a model-scoped limit (for example the Fable weekly window, which Anthropic
-#           # reports as unified-7d_oi rejected while the shared 5h and 7d windows stay allowed). It is not used when a
-#           # higher-priority credential is blocked credential-wide (shared 5h or 7d limit), disabled, unauthorized, or
-#           # simply healthy, and it needs at least one higher-priority credential; in those cases it behaves as if it
-#           # were not configured. Session-affinity bindings to it end when it stops being eligible. "limit" is the
-#           # broader form: it also serves while every higher-priority credential is blocked credential-wide by a
-#           # quota cooldown (shared 5h or 7d window), so the key covers all models it supports whenever the primary
-#           # login is out of quota and hands traffic back as soon as the login recovers; disabled, unauthorized,
-#           # erroring (non-quota) or healthy peers still keep it unused. While routing.reserve-gate is enabled,
-#           # a fallback-when key serves only the callers in its exempt-api-keys. Pair it with a
-#           # lower priority and a models list limited to the models you want it to cover. Omit for ordinary priority
-#           # selection; any other value is a configuration error.
-#           # fallback-when: model-limit   # or: limit
 #           native-tool-search: false # optional: default is false; when true, trust this key's custom base-url with Anthropic native tool search (defer_loading + tool_reference) for Codex tool_search; requires upstream.claude.tool-search: true
 #           cloak:                         # optional: explicitly enable request cloaking for non-Claude-Code clients
 #             mode: "auto"                 # omitted inherits shared default; explicit "auto": cloak only when client is not Claude Code
