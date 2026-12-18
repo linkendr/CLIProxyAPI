@@ -18,6 +18,7 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg == nil || newCfg == nil {
 		return changes
 	}
+	changes = appendForkConfigChanges(changes, oldCfg, newCfg)
 
 	// Simple scalars
 	if oldCfg.Client.Codex.EnableApplyPatch != newCfg.Client.Codex.EnableApplyPatch {
@@ -79,9 +80,6 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	}
 	if oldCfg.TransientErrorCooldownSeconds != newCfg.TransientErrorCooldownSeconds {
 		changes = append(changes, fmt.Sprintf("transient-error-cooldown-seconds: %d -> %d", oldCfg.TransientErrorCooldownSeconds, newCfg.TransientErrorCooldownSeconds))
-	}
-	if oldCfg.MaxClientRetryAfterSeconds != newCfg.MaxClientRetryAfterSeconds {
-		changes = append(changes, fmt.Sprintf("max-client-retry-after-seconds: %d -> %d", oldCfg.MaxClientRetryAfterSeconds, newCfg.MaxClientRetryAfterSeconds))
 	}
 	if oldCfg.CooldownStatusCode != newCfg.CooldownStatusCode {
 		changes = append(changes, fmt.Sprintf("cooldown-status-code: %d -> %d", oldCfg.CooldownStatusCode, newCfg.CooldownStatusCode))
@@ -423,9 +421,6 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 			}
 			if o.NativeToolSearch != n.NativeToolSearch {
 				changes = append(changes, fmt.Sprintf("claude[%d].native-tool-search: %t -> %t", i, o.NativeToolSearch, n.NativeToolSearch))
-			}
-			if strings.TrimSpace(o.FallbackWhen) != strings.TrimSpace(n.FallbackWhen) {
-				changes = append(changes, fmt.Sprintf("claude[%d].fallback-when: %s -> %s", i, strings.TrimSpace(o.FallbackWhen), strings.TrimSpace(n.FallbackWhen)))
 			}
 			if strings.TrimSpace(o.FingerprintProfile) != strings.TrimSpace(n.FingerprintProfile) {
 				changes = append(changes, fmt.Sprintf("claude[%d].fingerprint-profile: %s -> %s", i, strings.TrimSpace(o.FingerprintProfile), strings.TrimSpace(n.FingerprintProfile)))
