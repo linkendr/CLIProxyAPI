@@ -1,0 +1,126 @@
+# Fork inventory
+
+This fork (`patched`) carries features on top of upstream `main`. A daily sync merges upstream into `patched`. This page lists each feature, the fork-owned files that hold it, the hook points it keeps in upstream files, and the doc that states its invariants. Use it to review a sync merge: a conflict or an upstream change near a hook point names the feature at risk.
+
+Two rules keep the merge cheap:
+
+- A feature lives in fork-owned files (most end in `_fork.go` or have a feature name upstream does not use). An upstream file keeps only a short call into them, away from the ends of lists where upstream appends.
+- `scripts/fork-footprint` counts the fork's lines in each upstream file and function and fails when a count rises above `docs/fork-footprint.tsv`, or when an upstream file with fork lines is missing from this page. A rise needs a decision in a pull request: lower the count elsewhere, or raise the budget with `go run ./scripts/fork-footprint -write` and say why.
+
+## Reserve gate
+
+Keeps the last part of the Claude Max logins' weekly quota for exempt callers. It includes the manual and automatic hold, the hold book and its state file, and the wind-down note.
+
+- Invariants: `docs/reserve-gate.md`. Proof on every pick path: `sdk/cliproxy/auth/reserve_gate_matrix_test.go`. Smoke run: `scripts/reserve-gate-smoke/`.
+- Fork files: `internal/config/reserve_gate.go`, `sdk/cliproxy/auth/reserve_gate.go`, `sdk/cliproxy/auth/reserve_gate_state.go`, `sdk/cliproxy/auth/reserve_winddown.go`, `sdk/cliproxy/auth/conductor_selection_fork.go`, `sdk/cliproxy/auth/conductor_cooldown_fork.go`, `internal/runtime/executor/helps/claude_reserve_winddown.go`.
+
+| Upstream file | Hook |
+|---|---|
+| `sdk/cliproxy/auth/conductor_selection.go` | `pickNextLegacy`, `pickNextMixedLegacy`: `reservePickLocked` after the candidate loop and `refreshLocked` in the session-restore refresh. `pickNext`, `pickNextMixedOnce`: `reserve.blocks` sends a gated request off the scheduler fast path. Upstream's `pickNextMixed` is renamed `pickNextMixedOnce`; the fork's `pickNextMixed` wraps it. |
+| `sdk/cliproxy/auth/conductor_cooldown.go` | `markResult`: `recordReserveResultLocked`. `setConfigSnapshotLocked`: `applyReserveGateConfig`. Upstream's `ResetQuota` body is `resetQuotaIf`; the fork's `ResetQuota` calls it. |
+| `sdk/cliproxy/auth/conductor_home.go` | Upstream's `pickHomeDispatchSelection` is renamed `dispatchHomeSelection`; the fork's `pickHomeDispatchSelection` gates Home dispatch and calls it. |
+| `sdk/cliproxy/auth/conductor.go` | `Manager` embeds `managerQuota`. |
+| `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: a hold refusal's headers. |
+| `internal/runtime/executor/claude_executor_execute.go`, `internal/runtime/executor/claude_executor_stream.go` | `ApplyClaudeReserveWindDownNoteDoc` below the "User rules" comment. |
+| `internal/config/parse.go` | `validateReserveGateYAML` before decoding; `validateForkConfig` after it. |
+
+New upstream code that builds a candidate pool (a loop over `m.auths`) is not gated until it calls the gate. The matrix test fails for the paths it knows; read each new pool builder in a sync merge.
+
+## Conditional fallback credentials (`fallback-when`)
+
+A Claude API key (credit key) serves a model only while every higher-priority credential is blocked by a model limit (`model-limit`) or any limit (`limit`). Credit keys never serve non-exempt callers while the reserve gate withholds credit.
+
+- Invariants: `docs/reserve-gate.md` (credit keys).
+- Fork files: `internal/config/claude_fallback_when.go`, `sdk/cliproxy/auth/fallback_when.go`, `internal/watcher/synthesizer/config_fork.go`.
+
+| Upstream file | Hook |
+|---|---|
+| `sdk/cliproxy/auth/conductor_selection.go` | `filterConditionalFallbacks` in `availableAuthsForRouteModelForRequest` and `selectorContextForAvailableAuths`; `authFallbackWhenModelLimit` in `routeAwareSelectionRequired`; `usesPrevalidatedCandidates` replaces `isBuiltInSelector` in `transientlyUnavailableSessionAffinityAuthIDs`. |
+| `internal/watcher/synthesizer/config.go` | `synthesizeClaudeKeys`: `applyClaudeKeyForkAttributes`. |
+
+## Weekly selectors (`earliest-reset`, `pace`)
+
+Two `routing.strategy` values: spend the credential whose weekly window resets first, or spread each credential's weekly quota over the time left.
+
+- Fork files: `internal/config/pace.go`, `sdk/cliproxy/auth/selector_earliest_reset.go`, `sdk/cliproxy/auth/selector_pace.go`.
+
+| Upstream file | Hook |
+|---|---|
+| `sdk/cliproxy/service_config.go` | `routingRuntimeState` pace fields; the two strategies in `normalizedRoutingRuntimeState` and `newRoutingSelectorWithExisting`. |
+
+## Quota reads, quota state and limit refusals
+
+On-demand usage reads of the Max and Codex logins, the quota state file, and the refusal that names the limit and its reset.
+
+- Invariants: `docs/reserve-gate.md` (usage reads, their 3-second timeout).
+- Fork files: `sdk/cliproxy/auth/quota_usage.go`, `sdk/cliproxy/auth/quota_usage_codex.go`, `sdk/cliproxy/auth/quota_state.go`, `sdk/cliproxy/auth/quota_refusal.go`, `sdk/cliproxy/auth/selector_quota_limit.go`, `internal/runtime/executor/codex_usage_identity_fork.go`.
+
+| Upstream file | Hook |
+|---|---|
+| `sdk/cliproxy/auth/selector.go` | `modelCooldownError` embeds `namedQuotaLimit`; `Error`, `Headers` and `SafeResponseHeaders` use it. |
+| `sdk/cliproxy/auth/conductor_refresh.go` | `StartAutoRefresh`: `runQuotaStateTicker`. |
+| `AGENTS.md` | The timeout exception for the usage reads. |
+
+## Max pool headers on credit keys
+
+A credit key's response carries the Max logins' rate-limit headers, so a client that meters by them sees the pool.
+
+- Fork file: `sdk/cliproxy/auth/quota_pool_headers.go`.
+
+| Upstream file | Hook |
+|---|---|
+| `sdk/cliproxy/auth/conductor_execution.go` | `executeMixedOnce`: `withMaxPoolHeaders`. |
+| `sdk/cliproxy/auth/conductor_stream.go` | `executeStreamWithModelPoolAndAttemptHook`: `withMaxPoolHeaders`. No function outside this file has both the attempt's auth and the stream headers. |
+
+## Rate-limit headers and the client Retry-After cap
+
+Upstream 429 rate-limit headers reach the client; `max-client-retry-after-seconds` caps Retry-After on OpenAI-compatible routes.
+
+- Invariants: `docs/client-retry-after-cap.md`.
+- Fork files: `sdk/api/handlers/retry_after_cap.go`, `sdk/api/handlers/rate_limit_headers.go`, `internal/api/server_routes_retry_after.go`, `sdk/api/handlers/openai/openai_responses_websocket_retry_after_cap.go`, `sdk/api/handlers/claude/code_handlers_ratelimit.go`, `sdk/cliproxy/auth/home_concurrency_ratelimit.go`, `internal/runtime/executor/openai_compat_executor_ratelimit.go`.
+
+| Upstream file | Hook |
+|---|---|
+| `internal/api/server.go` | `NewServer`: `SetClientRetryAfterCapSeconds`. |
+| `internal/api/server_reload.go` | `UpdateClientsContext`: `SetClientRetryAfterCapSeconds` on a change. |
+| `internal/api/server_routes.go` | `setupRoutes`: `clientRetryAfterCapMiddleware`. |
+| `sdk/api/handlers/handlers_errors.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`. |
+| `sdk/api/handlers/claude/code_handlers.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`; the error body's `reset_time` and `reset_seconds`. |
+| `sdk/api/handlers/openai/openai_responses_websocket_forward.go` | `buildResponsesWebsocketErrorPayload`: `capWebsocketRetryAfter`. |
+| `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: upstream rate-limit headers. |
+| `internal/runtime/executor/openai_compat_executor.go` | `statusErr` embeds `statusErrRateLimit`. |
+| `internal/runtime/executor/claude_executor_request.go` | `classifyClaudeUpstreamErrorWithCooling`: `FilterUpstreamRateLimitHeaders`. |
+
+## Credit balance refusal and API credits
+
+Anthropic's "credit balance is too low" 400 becomes a credential-wide 402, so the key cools down and the request rotates. The management API shows a Max login's Console API credit grant.
+
+- Invariants: `docs/api-credits.md`.
+- Fork files: `internal/runtime/executor/claude_executor_credit_balance.go`, `internal/api/handlers/management/api_credits_fork.go`.
+
+| Upstream file | Hook |
+|---|---|
+| `internal/runtime/executor/claude_executor_request.go` | `classifyClaudeUpstreamErrorWithCooling`: `claudeCreditBalanceRefusal`. |
+| `internal/api/handlers/management/api_tools.go` | `APICall`: `withAPICredits`. |
+
+## Configuration
+
+The fork's settings live in fork structs that upstream's types embed inline, so their YAML and JSON keys are unchanged.
+
+- Example keys: `config.fork.example.yaml` (upstream's `config.example.yaml` carries none). `internal/config/config_fork_example_test.go` loads it.
+- Fork files: `internal/config/config_fork.go` (`ForkConfig`, `ForkRoutingConfig`, `ForkClaudeKey`, `validateForkConfig`), `internal/config/config_v8_fork.go` (v8 paths, `fallback-when` group checks), `internal/watcher/diff/config_diff_fork.go` (change lines).
+
+| Upstream file | Hook |
+|---|---|
+| `internal/config/config.go` | `Config` embeds `ForkConfig`, after `SDKConfig`. |
+| `internal/config/config_types.go` | `RoutingConfig` embeds `ForkRoutingConfig` after `Strategy`; `ClaudeKey` embeds `ForkClaudeKey` after `APIKey`. |
+| `internal/config/config_v8.go` | `buildV8Paths`: `forkV8Prefixes`, after the list's closing brace. `ExpandV8Groups`: `validateForkV8Groups` at its start. |
+| `internal/config/parse.go` | See the reserve gate. |
+| `internal/watcher/diff/config_diff.go` | `BuildConfigChangeDetails`: `appendForkConfigChanges` at its start. |
+
+## Other upstream files
+
+| Upstream file | Fork change |
+|---|---|
+| `.gitignore` | Python caches of the smoke scripts. |
+| `sdk/cliproxy/service_auth_sync_test.go` | `TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch` accepts either registration order: upstream's workers start the two registrations in either order. |
