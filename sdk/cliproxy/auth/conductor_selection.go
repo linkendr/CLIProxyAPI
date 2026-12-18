@@ -2920,9 +2920,10 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 					}
 					affinityCopy := cloneAuthSlice(liveAffinity)
 					if len(liveCandidates) == 0 {
+						errHold := live.emptyPoolError(liveCandidates)
 						m.mu.RUnlock()
 						freshTransient := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow)
-						if errHold := live.emptyPoolError(liveCandidates); errHold != nil {
+						if errHold != nil {
 							return nil, affinityCopy, freshTransient, errHold
 						}
 						return nil, affinityCopy, freshTransient, &Error{Code: "auth_not_found", Message: "no auth available"}
@@ -3515,9 +3516,10 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 					}
 					affinityCopy := cloneAuthSlice(liveAffinity)
 					if len(liveCandidates) == 0 {
+						errHold := live.emptyPoolError(liveCandidates)
 						m.mu.RUnlock()
 						freshTransient := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow)
-						if errHold := live.emptyPoolError(liveCandidates); errHold != nil {
+						if errHold != nil {
 							return nil, affinityCopy, freshTransient, errHold
 						}
 						return nil, affinityCopy, freshTransient, &Error{Code: "auth_not_found", Message: "no auth available"}
