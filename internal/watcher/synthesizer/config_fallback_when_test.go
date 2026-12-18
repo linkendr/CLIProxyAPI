@@ -10,9 +10,9 @@ import (
 func TestConfigSynthesizer_ClaudeKeys_FallbackWhen(t *testing.T) {
 	auths, err := NewConfigSynthesizer().Synthesize(&SynthesisContext{
 		Config: &config.Config{ClaudeKey: []config.ClaudeKey{
-			{APIKey: "on", Priority: -10, FallbackWhen: " Model-Limit "},
+			{APIKey: "on", Priority: -10, ForkClaudeKey: config.ForkClaudeKey{FallbackWhen: " Model-Limit "}},
 			{APIKey: "off"},
-			{APIKey: "any", Priority: -10, FallbackWhen: "LIMIT"},
+			{APIKey: "any", Priority: -10, ForkClaudeKey: config.ForkClaudeKey{FallbackWhen: "LIMIT"}},
 		}},
 		Now:         time.Now(),
 		IDGenerator: NewStableIDGenerator(),

@@ -50,7 +50,7 @@ func TestReserveGateHoldReachesClientAs429(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const model = "reserve-gate-response-model"
 	manager := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
-	manager.SetConfig(&internalconfig.Config{Routing: internalconfig.RoutingConfig{ReserveGate: internalconfig.ReserveGateConfig{Enabled: true}}})
+	manager.SetConfig(&internalconfig.Config{Routing: internalconfig.RoutingConfig{ForkRoutingConfig: internalconfig.ForkRoutingConfig{ReserveGate: internalconfig.ReserveGateConfig{Enabled: true}}}})
 	manager.RegisterExecutor(reserveGateResponseExecutor{})
 	reset := time.Now().Add(3 * time.Hour).Truncate(time.Second)
 	auth := &coreauth.Auth{

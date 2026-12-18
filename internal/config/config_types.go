@@ -855,11 +855,11 @@ type QuotaExceeded struct {
 // RoutingConfig configures how credentials are selected for requests.
 type RoutingConfig struct {
 	// Strategy selects the credential selection strategy.
-	// Supported values: "round-robin" (default), "weighted-round-robin", "fill-first", "earliest-reset", "pace".
+	// Supported values: "round-robin" (default), "weighted-round-robin", "fill-first".
 	Strategy string `yaml:"strategy,omitempty" json:"strategy,omitempty"`
 
-	// Pace tunes the "pace" strategy. Hot-reloadable.
-	Pace PaceConfig `yaml:"pace,omitempty" json:"pace,omitempty"`
+	// ForkRoutingConfig holds the fork's routing settings (config_fork.go).
+	ForkRoutingConfig `yaml:",inline"`
 
 	// SessionAffinity enables universal session-sticky routing for all clients.
 	// Explicit Claude Code, Codex, OpenCode, pi, and generic (X-Session-ID) session headers
@@ -894,9 +894,6 @@ type RoutingConfig struct {
 	//     keep the binding and return the error (or retry the same credential) instead.
 	// Ignored when SessionAffinity is false.
 	SessionAffinityRebindOn string `yaml:"session-affinity-rebind-on,omitempty" json:"session-affinity-rebind-on,omitempty"`
-
-	// ReserveGate keeps part of each Claude account's quota for exempt callers. Hot-reloadable.
-	ReserveGate ReserveGateConfig `yaml:"reserve-gate,omitempty" json:"reserve-gate,omitempty"`
 
 	// SessionAffinityRebindOnModels lists models that always use the "never" rebind policy
 	// regardless of SessionAffinityRebindOn. Unlisted models keep the global policy.
@@ -1083,6 +1080,9 @@ type ClaudeKey struct {
 	// APIKey is the authentication key for accessing Claude API services.
 	APIKey string `yaml:"api-key" json:"api-key"`
 
+	// ForkClaudeKey holds the fork's Claude key settings (config_fork.go).
+	ForkClaudeKey `yaml:",inline"`
+
 	// Priority controls selection preference when multiple credentials match.
 	// Higher values are preferred; defaults to 0.
 	Priority int `yaml:"priority,omitempty" json:"priority,omitempty"`
@@ -1126,13 +1126,6 @@ type ClaudeKey struct {
 	// DisableCooling overrides the global cooling policy for this credential when set.
 	// True disables auth/model cooldowns; false explicitly enables them.
 	DisableCooling *bool `yaml:"disable-cooling,omitempty" json:"disable-cooling,omitempty"`
-
-	// FallbackWhen makes this credential a conditional fallback. Supported values:
-	// "model-limit" serves a model only while every higher-priority credential that
-	// supports it is blocked for that model by a model-scoped limit; "limit" also
-	// accepts a credential-wide quota block (shared 5h or 7d window). Empty keeps
-	// ordinary priority selection.
-	FallbackWhen string `yaml:"fallback-when,omitempty" json:"fallback-when,omitempty"`
 
 	// RequestRetry optionally overrides the global request-retry for this credential.
 	// Nil or a negative value means "use the global request-retry". 0 disables additional retry rounds.

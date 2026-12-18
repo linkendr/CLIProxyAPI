@@ -20,7 +20,7 @@ import (
 
 // reserveStateConfig is a gate whose state file sits in auth-dir, the default place.
 func reserveStateConfig(authDir string) *internalconfig.Config {
-	return &internalconfig.Config{AuthDir: authDir, Routing: internalconfig.RoutingConfig{ReserveGate: reserveGateOn(nil)}}
+	return &internalconfig.Config{AuthDir: authDir, Routing: internalconfig.RoutingConfig{ForkRoutingConfig: internalconfig.ForkRoutingConfig{ReserveGate: reserveGateOn(nil)}}}
 }
 
 func reserveStatePrefix() string {

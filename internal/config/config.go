@@ -19,6 +19,8 @@ type Config struct {
 	Models ModelCatalogs `yaml:"models" json:"models"`
 
 	SDKConfig `yaml:",inline"`
+	// ForkConfig holds the fork's top-level settings (config_fork.go).
+	ForkConfig `yaml:",inline"`
 	// Host is the network host/interface on which the API server will bind.
 	// Default is empty ("") to bind all interfaces (IPv4 + IPv6). Use "127.0.0.1" or "localhost" for local-only access.
 	Host string `yaml:"host" json:"-"`
@@ -110,11 +112,6 @@ type Config struct {
 	// TransientErrorCooldownSeconds controls cooldowns for transient upstream errors (408/500/502/503/504/520-526).
 	// 0 keeps the legacy default cooldown. Negative values disable these cooldowns.
 	TransientErrorCooldownSeconds int `yaml:"transient-error-cooldown-seconds" json:"transient-error-cooldown-seconds"`
-
-	// MaxClientRetryAfterSeconds caps the Retry-After header on OpenAI-compatible responses
-	// (/v1/chat/completions, /v1/completions, /v1/responses and related routes). 0 disables the cap.
-	// Claude routes always keep the real value. The error body keeps the real reset time.
-	MaxClientRetryAfterSeconds int `yaml:"max-client-retry-after-seconds" json:"max-client-retry-after-seconds"`
 
 	// AuthAutoRefreshWorkers overrides the size of the core auth auto-refresh and manual refresh-all worker pool.
 	// When <= 0, the default worker count is used.

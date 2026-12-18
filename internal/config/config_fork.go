@@ -1,0 +1,32 @@
+package config
+
+// ForkConfig holds the fork's top-level settings. Config embeds it inline, so its
+// fields keep their YAML and JSON keys at the top level and read as cfg.<Field>.
+type ForkConfig struct {
+	// MaxClientRetryAfterSeconds caps the Retry-After header on OpenAI-compatible responses
+	// (/v1/chat/completions, /v1/completions, /v1/responses and related routes). 0 disables the cap.
+	// Claude routes always keep the real value. The error body keeps the real reset time.
+	MaxClientRetryAfterSeconds int `yaml:"max-client-retry-after-seconds" json:"max-client-retry-after-seconds"`
+}
+
+// ForkRoutingConfig holds the fork's routing settings, embedded inline in RoutingConfig.
+// The fork also adds two values for RoutingConfig.Strategy: "earliest-reset" picks the
+// credential whose usage window resets soonest, and "pace" spreads each credential's
+// weekly quota over the time left in its window (tuned by Pace).
+type ForkRoutingConfig struct {
+	// Pace tunes the "pace" strategy. Hot-reloadable.
+	Pace PaceConfig `yaml:"pace,omitempty" json:"pace,omitempty"`
+
+	// ReserveGate keeps part of each Claude account's quota for exempt callers. Hot-reloadable.
+	ReserveGate ReserveGateConfig `yaml:"reserve-gate,omitempty" json:"reserve-gate,omitempty"`
+}
+
+// ForkClaudeKey holds the fork's Claude API key settings, embedded inline in ClaudeKey.
+type ForkClaudeKey struct {
+	// FallbackWhen makes this credential a conditional fallback. Supported values:
+	// "model-limit" serves a model only while every higher-priority credential that
+	// supports it is blocked for that model by a model-scoped limit; "limit" also
+	// accepts a credential-wide quota block (shared 5h or 7d window). Empty keeps
+	// ordinary priority selection.
+	FallbackWhen string `yaml:"fallback-when,omitempty" json:"fallback-when,omitempty"`
+}
