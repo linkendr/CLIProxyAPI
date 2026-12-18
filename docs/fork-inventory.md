@@ -21,8 +21,8 @@ Keeps the last part of the Claude Max logins' weekly quota for exempt callers. I
 | `sdk/cliproxy/auth/conductor_home.go` | Upstream's `pickHomeDispatchSelection` is renamed `dispatchHomeSelection`; the fork's `pickHomeDispatchSelection` gates Home dispatch and calls it. |
 | `sdk/cliproxy/auth/conductor.go` | `Manager` embeds `managerQuota`. |
 | `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: a hold refusal's headers. |
-| `internal/runtime/executor/claude_executor_execute.go`, `internal/runtime/executor/claude_executor_stream.go` | `ApplyClaudeReserveWindDownNoteDoc` below the "User rules" comment. |
-| `internal/config/parse.go` | `validateReserveGateYAML` before decoding; `validateForkConfig` after it. |
+| `internal/runtime/executor/claude_executor_execute.go`, `internal/runtime/executor/claude_executor_stream.go` | `Execute`, `ExecuteStream`: `ApplyClaudeReserveWindDownNoteDoc` below the "User rules" comment. |
+| `internal/config/parse.go` | `validateStartupConfig`: `validateReserveGateYAML` before decoding, `validateForkConfig` after it. |
 
 New upstream code that builds a candidate pool (a loop over `m.auths`) is not gated until it calls the gate. The matrix test fails for the paths it knows; read each new pool builder in a sync merge.
 
@@ -35,7 +35,7 @@ A Claude API key (credit key) serves a model only while every higher-priority cr
 
 | Upstream file | Hook |
 |---|---|
-| `sdk/cliproxy/auth/conductor_selection.go` | `filterConditionalFallbacks` in `availableAuthsForRouteModelForRequest` and `selectorContextForAvailableAuths`; `authFallbackWhenModelLimit` in `routeAwareSelectionRequired`; `usesPrevalidatedCandidates` replaces `isBuiltInSelector` in `transientlyUnavailableSessionAffinityAuthIDs`. |
+| `sdk/cliproxy/auth/conductor_selection.go` | `filterConditionalFallbacks` in `availableAuthsForRouteModelForRequest` and `transientlyUnavailableSessionAffinityAuthIDs`; `authFallbackWhenModelLimit` in `routeAwareSelectionRequired`; `usesPrevalidatedCandidates` replaces `isBuiltInSelector` in `selectorContextForAvailableAuths`. |
 | `internal/watcher/synthesizer/config.go` | `synthesizeClaudeKeys`: `applyClaudeKeyForkAttributes`. |
 
 ## Weekly selectors (`earliest-reset`, `pace`)
@@ -46,7 +46,7 @@ Two `routing.strategy` values: spend the credential whose weekly window resets f
 
 | Upstream file | Hook |
 |---|---|
-| `sdk/cliproxy/service_config.go` | `routingRuntimeState` pace fields; the two strategies in `normalizedRoutingRuntimeState` and `newRoutingSelectorWithExisting`. |
+| `sdk/cliproxy/service_config.go` | `routingRuntimeState` pace fields and their comparison in `sameSelectorConfigExceptRebindOnModels`; the two strategies in `normalizedRoutingRuntimeState` and `newRoutingSelectorWithExisting`. |
 
 ## Quota reads, quota state and limit refusals
 
@@ -85,7 +85,7 @@ Upstream 429 rate-limit headers reach the client; `max-client-retry-after-second
 | `internal/api/server_reload.go` | `UpdateClientsContext`: `SetClientRetryAfterCapSeconds` on a change. |
 | `internal/api/server_routes.go` | `setupRoutes`: `clientRetryAfterCapMiddleware`. |
 | `sdk/api/handlers/handlers_errors.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`. |
-| `sdk/api/handlers/claude/code_handlers.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`; the error body's `reset_time` and `reset_seconds`. |
+| `sdk/api/handlers/claude/code_handlers.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`; `toClaudeErrorWithResolvedStatus`: the error body's `reset_time` and `reset_seconds`. |
 | `sdk/api/handlers/openai/openai_responses_websocket_forward.go` | `buildResponsesWebsocketErrorPayload`: `capWebsocketRetryAfter`. |
 | `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: upstream rate-limit headers. |
 | `internal/runtime/executor/openai_compat_executor.go` | `statusErr` embeds `statusErrRateLimit`. |
