@@ -17,7 +17,7 @@ Keeps the last part of the Claude Max logins' weekly quota for exempt callers. I
 | Upstream file | Hook |
 |---|---|
 | `sdk/cliproxy/auth/conductor_selection.go` | `pickNextLegacy`, `pickNextMixedLegacy`: `reservePickLocked` after the candidate loop and `refreshLocked` in the session-restore refresh. `pickNext`, `pickNextMixedOnce`: `reserve.blocks` sends a gated request off the scheduler fast path. Upstream's `pickNextMixed` is renamed `pickNextMixedOnce`; the fork's `pickNextMixed` wraps it. |
-| `sdk/cliproxy/auth/conductor_cooldown.go` | `markResult`: `recordReserveResultLocked`. `setConfigSnapshotLocked`: `applyReserveGateConfig`. Upstream's `ResetQuota` body is `resetQuotaIf`; the fork's `ResetQuota` calls it. |
+| `sdk/cliproxy/auth/conductor_cooldown.go` | `markResult`: `recordReserveResultLocked`, which also cools a Codex login whose main window is full (`quota_codex_full.go`). `setConfigSnapshotLocked`: `applyReserveGateConfig`. Upstream's `ResetQuota` body is `resetQuotaIf`; the fork's `ResetQuota` calls it. |
 | `sdk/cliproxy/auth/conductor_home.go` | Upstream's `pickHomeDispatchSelection` is renamed `dispatchHomeSelection`; the fork's `pickHomeDispatchSelection` gates Home dispatch and calls it. |
 | `sdk/cliproxy/auth/conductor.go` | `Manager` embeds `managerQuota`. |
 | `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: a hold refusal's headers. |
@@ -53,7 +53,7 @@ Two `routing.strategy` values: spend the credential whose weekly window resets f
 On-demand usage reads of the Max and Codex logins, the quota state file, and the refusal that names the limit and its reset.
 
 - Invariants: `docs/reserve-gate.md` (usage reads, their 3-second timeout).
-- Fork files: `sdk/cliproxy/auth/quota_usage.go`, `sdk/cliproxy/auth/quota_usage_codex.go`, `sdk/cliproxy/auth/quota_state.go`, `sdk/cliproxy/auth/quota_refusal.go`, `sdk/cliproxy/auth/selector_quota_limit.go`, `internal/runtime/executor/codex_usage_identity_fork.go`.
+- Fork files: `sdk/cliproxy/auth/quota_usage.go`, `sdk/cliproxy/auth/quota_usage_codex.go`, `sdk/cliproxy/auth/quota_codex_full.go`, `sdk/cliproxy/auth/quota_state.go`, `sdk/cliproxy/auth/quota_refusal.go`, `sdk/cliproxy/auth/selector_quota_limit.go`, `internal/runtime/executor/codex_usage_identity_fork.go`.
 
 | Upstream file | Hook |
 |---|---|
