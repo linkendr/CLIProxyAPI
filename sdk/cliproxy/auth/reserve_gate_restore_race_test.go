@@ -83,3 +83,47 @@ func TestSessionRestoreRefreshHoldClonesUnderLock(t *testing.T) {
 		}
 	}
 }
+
+// The single-provider pick (pickNextLegacy) has the same refresh hold branch, but the gate
+// never reaches it: on a Claude route it either removes every candidate at the pick,
+// which refuses before the restore lookup, or blocks nothing, and the refresh asks with
+// the pick's check. So the race test above runs only the mixed pick. If this test fails,
+// the single-provider refresh can refuse too and needs the race test of its own.
+func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
+	cases := []struct {
+		name   string
+		gate   internalconfig.ReserveGateConfig
+		held   bool
+		before func(*testing.T, *reserveRig)
+	}{
+		{name: "gate leaves the pool", gate: reserveGateOn(nil)},
+		{name: "manual hold", gate: reserveGateOn(func(g *internalconfig.ReserveGateConfig) { g.Hold = true }), held: true},
+		{name: "every Max login held", gate: reserveGateOn(nil), held: true, before: func(t *testing.T, rig *reserveRig) {
+			rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
+			rig.observe(t, rig.b, "7d", 1.00, time.Now().Add(90*time.Minute))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}})
+			rig := newReserveRig(t, sel, false, tc.gate)
+			if tc.before != nil {
+				tc.before(t, rig)
+			}
+			plugin := &fakeAdvisorAndRestorerPlugin{store: newFakePersistedBindingStore(), restorerEnabled: true}
+			rig.manager.SetPluginScheduler(plugin)
+			_, _, err := rig.manager.pickNextLegacy(context.Background(), "claude", reserveTestClaudeModel, newExplicitSessionOpts("single-provider-"+tc.name), nil)
+			_, _, lookups, _, _, _ := plugin.stats()
+			if !tc.held {
+				if err != nil || lookups != 1 {
+					t.Fatalf("err = %v, restore lookups = %d; want a pick after one lookup", err, lookups)
+				}
+				return
+			}
+			requireReserveHold(t, err)
+			if lookups != 0 {
+				t.Fatalf("restore lookups = %d, want 0: the gate refuses at the pick", lookups)
+			}
+		})
+	}
+}
