@@ -60,7 +60,7 @@ func newReserveHomeManager(t *testing.T, gate internalconfig.ReserveGateConfig, 
 	t.Helper()
 	rig := &reserveRig{}
 	manager := NewManager(nil, nil, nil)
-	manager.SetConfig(&internalconfig.Config{Home: internalconfig.HomeConfig{Enabled: true}, Routing: internalconfig.RoutingConfig{ForkRoutingConfig: internalconfig.ForkRoutingConfig{ReserveGate: gate}}})
+	manager.SetConfig(withReserveGate(&internalconfig.Config{Home: internalconfig.HomeConfig{Enabled: true}}, gate))
 	manager.PublishHomeDispatch(dispatcher, executionregistry.New(), 1)
 	manager.RegisterExecutor(&reserveTestExecutor{id: "claude", rig: rig})
 	manager.RegisterExecutor(&reserveTestExecutor{id: "codex", rig: rig})

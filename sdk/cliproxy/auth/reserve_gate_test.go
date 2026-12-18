@@ -79,10 +79,17 @@ func reserveGateOn(mutate func(*internalconfig.ReserveGateConfig)) internalconfi
 	return gate
 }
 
+// withReserveGate sets cfg's reserve gate and returns cfg. It is the one line of these
+// tests that knows where the gate sits in Config.
+func withReserveGate(cfg *internalconfig.Config, gate internalconfig.ReserveGateConfig) *internalconfig.Config {
+	cfg.Routing.ReserveGate = gate
+	return cfg
+}
+
 func newReserveRig(t *testing.T, selector Selector, mixed bool, gate internalconfig.ReserveGateConfig) *reserveRig {
 	t.Helper()
 	prefix := fmt.Sprintf("reserve-%d-", reserveRigSeq.Add(1))
-	return newReserveRigWithConfig(t, selector, mixed, &internalconfig.Config{Routing: internalconfig.RoutingConfig{ForkRoutingConfig: internalconfig.ForkRoutingConfig{ReserveGate: gate}}}, prefix)
+	return newReserveRigWithConfig(t, selector, mixed, withReserveGate(&internalconfig.Config{}, gate), prefix)
 }
 
 // newReserveRigWithConfig builds a rig whose credential IDs start with prefix, so a
@@ -802,7 +809,7 @@ func TestReserveGateConfigReloadTogglesGate(t *testing.T) {
 	if _, err := rig.pick(reserveTestUserKey, "", reserveTestClaudeModel); err != nil {
 		t.Fatalf("gate off: %v", err)
 	}
-	rig.manager.SetConfig(&internalconfig.Config{Routing: internalconfig.RoutingConfig{ForkRoutingConfig: internalconfig.ForkRoutingConfig{ReserveGate: reserveGateOn(func(g *internalconfig.ReserveGateConfig) { g.Hold = true })}}})
+	rig.manager.SetConfig(withReserveGate(&internalconfig.Config{}, reserveGateOn(func(g *internalconfig.ReserveGateConfig) { g.Hold = true })))
 	_, err := rig.pick(reserveTestUserKey, "", reserveTestClaudeModel)
 	requireReserveHold(t, err)
 	rig.manager.SetConfig(&internalconfig.Config{})

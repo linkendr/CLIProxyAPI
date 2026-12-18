@@ -139,7 +139,7 @@ func reserveMatrixRoutes() []reserveMatrixRoute {
 			selector: func() Selector { return nil },
 			setup: func(t *testing.T, rig *reserveRig, config internalconfig.ReserveGateConfig, gated []string) func() bool {
 				dispatcher := &reserveHomeDispatcher{byModel: map[string][]Auth{reserveTestClaudeModel: rig.homeOffer(gated)}}
-				rig.manager.SetConfig(&internalconfig.Config{Home: internalconfig.HomeConfig{Enabled: true}, Routing: internalconfig.RoutingConfig{ForkRoutingConfig: internalconfig.ForkRoutingConfig{ReserveGate: config}}})
+				rig.manager.SetConfig(withReserveGate(&internalconfig.Config{Home: internalconfig.HomeConfig{Enabled: true}}, config))
 				rig.manager.PublishHomeDispatch(dispatcher, executionregistry.New(), 1)
 				return func() bool { return dispatcher.pops.Load() > 0 }
 			},
