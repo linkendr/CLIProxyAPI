@@ -2451,6 +2451,7 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		releasedCredentialQuota, appliedVerification = effect.releasedCredentialQuota, effect.appliedVerification
 		recheckRefresh = effect.recheckRefresh
 		result.CredentialScope = effect.credentialScope
+		m.applyCodexFullLocked(ctx, auth, &result, modelKey, now, policy, responseHeaders)
 		if terminalAntigravityGrant {
 			m.notifyAuthChangeLocked(auth.ID)
 		}
