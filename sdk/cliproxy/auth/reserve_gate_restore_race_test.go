@@ -8,6 +8,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -17,51 +18,113 @@ import (
 )
 
 func TestSessionRestoreRefreshHoldClonesUnderLock(t *testing.T) {
-	for round := 0; round < 20; round++ {
+	// The race detector sees a clone after RUnlock only when a result is recorded between
+	// the refresh's RUnlock and its next lock. Each tried login has its own writer, so
+	// one of them is more likely to wait for m.mu at that moment.
+	const rounds, tried = 20, 4
+	for round := 0; round < rounds; round++ {
 		sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}})
 		rig := newReserveRig(t, sel, true, reserveGateOn(func(g *internalconfig.ReserveGateConfig) { g.Hold = true }))
 		registerTestAdvisorModel(t, rig.codex, "codex", reserveTestClaudeModel)
-		// codex2 was tried already: it stays in the refresh's affinity pool, not its candidates.
-		codex2 := rig.codex + "-2"
-		if _, err := rig.manager.Register(WithSkipPersist(context.Background()), &Auth{ID: codex2, Provider: "codex", Status: StatusActive, Attributes: map[string]string{"auth_kind": "oauth"}}); err != nil {
-			t.Fatal(err)
+		// The tried logins stay in the refresh's affinity pool, not its candidates.
+		triedIDs := make(map[string]struct{}, tried)
+		for i := 0; i < tried; i++ {
+			id := fmt.Sprintf("%s-tried-%d", rig.codex, i)
+			if _, err := rig.manager.Register(WithSkipPersist(context.Background()), &Auth{ID: id, Provider: "codex", Status: StatusActive, Attributes: map[string]string{"auth_kind": "oauth"}}); err != nil {
+				t.Fatal(err)
+			}
+			registerTestAdvisorModel(t, id, "codex", reserveTestClaudeModel)
+			triedIDs[id] = struct{}{}
 		}
-		registerTestAdvisorModel(t, codex2, "codex", reserveTestClaudeModel)
 
 		stop := make(chan struct{})
 		var writers sync.WaitGroup
 		plugin := &fakeAdvisorAndRestorerPlugin{store: newFakePersistedBindingStore(), restorerEnabled: true}
 		plugin.lookupHook = func(ctx context.Context, req pluginapi.SessionBindingRestoreLookupRequest) (pluginapi.SessionBindingRestoreLookupResponse, bool, error) {
 			// While the lookup runs, an operator disables the only ungated credential,
-			// and other requests keep recording results on codex2.
+			// and other requests keep recording results on the tried logins.
 			codex, _ := rig.manager.GetByID(rig.codex)
 			codex.Disabled, codex.Status = true, StatusDisabled
 			if _, err := rig.manager.Update(WithSkipPersist(context.Background()), codex); err != nil {
 				t.Error(err)
 			}
-			writers.Add(1)
-			go func() {
-				defer writers.Done()
-				for {
-					select {
-					case <-stop:
-						return
-					default:
+			// The refresh starts once each writer has recorded a result, so their next
+			// results overlap the refresh.
+			var writing sync.WaitGroup
+			for id := range triedIDs {
+				writing.Add(1)
+				writers.Add(1)
+				go func() {
+					defer writers.Done()
+					for first := true; ; first = false {
+						select {
+						case <-stop:
+							return
+						default:
+						}
+						rig.manager.MarkResult(context.Background(), Result{AuthID: id, Provider: "codex", Model: reserveTestClaudeModel, Success: true})
+						if first {
+							writing.Done()
+						}
 					}
-					rig.manager.MarkResult(context.Background(), Result{AuthID: codex2, Provider: "codex", Model: reserveTestClaudeModel, Success: true})
-				}
-			}()
-			time.Sleep(2 * time.Millisecond)
+				}()
+			}
+			writing.Wait()
 			return pluginapi.SessionBindingRestoreLookupResponse{}, false, nil
 		}
 		rig.manager.SetPluginScheduler(plugin)
 		opts := newExplicitSessionOpts("refresh-hold-race")
-		_, _, _, err := rig.manager.pickNextMixedLegacy(context.Background(), []string{"claude", "codex"}, reserveTestClaudeModel, opts, map[string]struct{}{codex2: {}})
+		_, _, _, err := rig.manager.pickNextMixedLegacy(context.Background(), []string{"claude", "codex"}, reserveTestClaudeModel, opts, triedIDs)
 		close(stop)
 		writers.Wait()
 		var hold *reserveHoldError
 		if !errors.As(err, &hold) {
 			t.Fatalf("round %d: err = %v, want the manual-hold refusal from the refresh", round, err)
 		}
+	}
+}
+
+// The single-provider pick (pickNextLegacy) has the same refresh hold branch. In the
+// usual cases the gate does not reach it on a Claude route: it either removes every
+// candidate at the pick, which refuses before the restore lookup, or blocks nothing, and
+// the refresh asks with the pick's check. This test pins those cases. The race test above
+// runs only the mixed pick; both picks take the refusal's clone in refreshLocked, under
+// m.mu, so the single-provider refresh has the same order.
+func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
+	cases := []struct {
+		name   string
+		gate   internalconfig.ReserveGateConfig
+		held   bool
+		before func(*testing.T, *reserveRig)
+	}{
+		{name: "gate leaves the pool", gate: reserveGateOn(nil)},
+		{name: "manual hold", gate: reserveGateOn(func(g *internalconfig.ReserveGateConfig) { g.Hold = true }), held: true},
+		{name: "every Max login held", gate: reserveGateOn(nil), held: true, before: func(t *testing.T, rig *reserveRig) {
+			rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
+			rig.observe(t, rig.b, "7d", 1.00, time.Now().Add(90*time.Minute))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}})
+			rig := newReserveRig(t, sel, false, tc.gate)
+			if tc.before != nil {
+				tc.before(t, rig)
+			}
+			plugin := &fakeAdvisorAndRestorerPlugin{store: newFakePersistedBindingStore(), restorerEnabled: true}
+			rig.manager.SetPluginScheduler(plugin)
+			_, _, err := rig.manager.pickNextLegacy(context.Background(), "claude", reserveTestClaudeModel, newExplicitSessionOpts("single-provider-"+tc.name), nil)
+			_, _, lookups, _, _, _ := plugin.stats()
+			if !tc.held {
+				if err != nil || lookups != 1 {
+					t.Fatalf("err = %v, restore lookups = %d; want a pick after one lookup", err, lookups)
+				}
+				return
+			}
+			requireReserveHold(t, err)
+			if lookups != 0 {
+				t.Fatalf("restore lookups = %d, want 0: the gate refuses at the pick", lookups)
+			}
+		})
 	}
 }

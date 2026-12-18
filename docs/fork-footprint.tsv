@@ -46,12 +46,12 @@ sdk/cliproxy/auth/conductor_home.go:Manager.dispatchHomeSelection	1
 sdk/cliproxy/auth/conductor_home.go:Manager.pickHomeDispatchSelection	1
 sdk/cliproxy/auth/conductor_refresh.go	1
 sdk/cliproxy/auth/conductor_refresh.go:Manager.StartAutoRefresh	1
-sdk/cliproxy/auth/conductor_selection.go	40
+sdk/cliproxy/auth/conductor_selection.go	38
 sdk/cliproxy/auth/conductor_selection.go:Manager.availableAuthsForRouteModelForRequest	2
 sdk/cliproxy/auth/conductor_selection.go:Manager.pickNext	5
-sdk/cliproxy/auth/conductor_selection.go:Manager.pickNextLegacy	10
+sdk/cliproxy/auth/conductor_selection.go:Manager.pickNextLegacy	9
 sdk/cliproxy/auth/conductor_selection.go:Manager.pickNextMixed	3
-sdk/cliproxy/auth/conductor_selection.go:Manager.pickNextMixedLegacy	10
+sdk/cliproxy/auth/conductor_selection.go:Manager.pickNextMixedLegacy	9
 sdk/cliproxy/auth/conductor_selection.go:Manager.pickNextMixedOnce	4
 sdk/cliproxy/auth/conductor_selection.go:Manager.routeAwareSelectionRequired	3
 sdk/cliproxy/auth/conductor_selection.go:Manager.transientlyUnavailableSessionAffinityAuthIDs	1
