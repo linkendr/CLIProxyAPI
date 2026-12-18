@@ -99,10 +99,7 @@ func (m *Manager) dropReserveReading(drop bool, authID string, keepAfter, now ti
 // function and calls it after it unlocks m.mu.
 func (m *Manager) recordReserveResultLocked(authSnapshot *Auth, result Result, release func()) func() {
 	if !result.Success {
-		if m.failedResults == nil {
-			m.failedResults = make(map[string]uint64)
-		}
-		m.failedResults[authSnapshot.ID]++
+		m.countFailedResultLocked(authSnapshot.ID)
 	}
 	return func() {
 		release()
@@ -113,4 +110,12 @@ func (m *Manager) recordReserveResultLocked(authSnapshot *Auth, result Result, r
 			m.syncQuotaState(time.Now())
 		}
 	}
+}
+
+// countFailedResultLocked counts a failed result of authID. The caller holds m.mu.
+func (m *Manager) countFailedResultLocked(authID string) {
+	if m.failedResults == nil {
+		m.failedResults = make(map[string]uint64)
+	}
+	m.failedResults[authID]++
 }
