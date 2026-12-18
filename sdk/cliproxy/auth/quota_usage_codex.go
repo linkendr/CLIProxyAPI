@@ -393,7 +393,11 @@ func (m *Manager) refreshCodexUsageOf(ctx context.Context, auth *Auth) bool {
 			log.Warnf("codex usage: read for login %s failed, nothing changed: %v", quotaAuthIndex(auth), errRead)
 			return false
 		}
-		return m.applyCodexUsage(context.WithoutCancel(ctx), auth.ID, report, started, reader.clock())
+		if m.applyCodexUsage(context.WithoutCancel(ctx), auth.ID, report, started, reader.clock()) {
+			return true
+		}
+		m.coolCodexAtFull(auth, report, reader.clock())
+		return false
 	})
 }
 

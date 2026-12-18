@@ -110,6 +110,17 @@ A Codex (ChatGPT) login has the same gap. A ChatGPT 429 (`usage_limit_reached`) 
 - Lift: `ResetQuota`, checked again in the same step as the reset, as for Claude. The proxy then selects again, so the same request is served by the login.
 - Failure: a failed, slow or unparsable read changes nothing. Unparsable: not a JSON object, no `rate_limit` object, no window with a `used_percent`, or a value of the wrong type in `rate_limit`, either window, `plan_type` or `additional_rate_limits` (an entry that is not an object, or a value of the wrong type in it), used or not. A reset that is not in the future fails the read too. The log line names the login by its auth index.
 
+### Codex: a full window cools the login
+
+ChatGPT refuses a Codex request while a main window is at 100%. So when a reading shows the primary or secondary window at 100% or more, the proxy cools the login and sends it nothing that ChatGPT would refuse.
+
+- Readings: the response headers of a Codex result (`x-codex-primary-*`, `x-codex-secondary-*`), applied in the same step that records the result, so the login is never published as available in between; and a dead-end usage read that lifts nothing.
+- Length: until the reset of each full window, the latest of them. A full window with no reset after now counts as its own length (`x-codex-*-window-minutes`, `limit_window_seconds`: 5 h for the primary, 7 d for the secondary), or 5 h when the length is unknown.
+- Cooldown: the one a 429 `usage_limit_reached` leaves, credential-wide (`credential_quota`), recorded as a state-only result: the response itself reaches the client, and the login's request counts do not change. A longer cooldown is kept. The observation counts as a failed result of the login, so a usage read that started before it cannot lift the cooldown.
+- A usage report is applied with the credential version and registration epoch of the login as it was when the read started: a report of a login that was replaced during the read is rejected as stale.
+- Lift: the dead-end usage read lifts it under its usual proof, so an early reset by ChatGPT is seen with no manual step.
+- Not covered: per-model (additional) limits, `limit_reached` without a full window, a websocket rate-limit window above 100% or without its length or reset (the event parser drops it), and a request sent while an earlier response still streams (the cooldown starts when that result is recorded). These keep the old behaviour: the cooldown that follows a refused request.
+
 **Timeout exception.** `AGENTS.md` allows timeouts only during credential acquisition. The usage read (Claude and Codex) is a separate control call made before a refusal or a fallback, not part of an upstream model request, and it must not delay the caller. It therefore carries a 3-second timeout; `AGENTS.md` lists it with the other exceptions.
 
 ### Cooldown reset
