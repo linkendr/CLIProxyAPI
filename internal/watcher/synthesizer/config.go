@@ -236,9 +236,7 @@ func (s *ConfigSynthesizer) synthesizeClaudeKeys(ctx *SynthesisContext) []Config
 			attrs["base_url"] = base
 		}
 		credentials.ApplyClaudeAttributes(ck, attrs)
-		if fallback, ok := config.NormalizeClaudeFallbackWhen(ck.FallbackWhen); ok && fallback != "" {
-			attrs[coreauth.AttributeFallbackWhen] = fallback
-		}
+		applyClaudeKeyForkAttributes(ck, attrs)
 		if hash := diff.ComputeClaudeModelsHash(ck.Models); hash != "" {
 			attrs["models_hash"] = hash
 		}

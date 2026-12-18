@@ -30,3 +30,16 @@ type ForkClaudeKey struct {
 	// ordinary priority selection.
 	FallbackWhen string `yaml:"fallback-when,omitempty" json:"fallback-when,omitempty"`
 }
+
+// validateForkConfig checks the fork's settings of a decoded config. Unknown keys under
+// routing.reserve-gate are refused before decoding, by validateReserveGateYAML, so they
+// keep an optional deployment in standby like any decode error.
+func (cfg *Config) validateForkConfig() error {
+	if err := cfg.ValidateClaudeFallbackWhen(); err != nil {
+		return err
+	}
+	if err := cfg.Routing.ReserveGate.Validate(); err != nil {
+		return err
+	}
+	return cfg.Routing.Pace.Validate()
+}

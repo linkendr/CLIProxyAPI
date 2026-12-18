@@ -107,13 +107,7 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	if errValidate := cfg.ValidateCredentialWeights(); errValidate != nil {
 		return nil, errValidate
 	}
-	if errValidate := cfg.ValidateClaudeFallbackWhen(); errValidate != nil {
-		return nil, errValidate
-	}
-	if errValidate := cfg.Routing.ReserveGate.Validate(); errValidate != nil {
-		return nil, errValidate
-	}
-	if errValidate := cfg.Routing.Pace.Validate(); errValidate != nil {
+	if errValidate := cfg.validateForkConfig(); errValidate != nil {
 		return nil, errValidate
 	}
 	if errValidate := cfg.Codex.LiveMediaRelay.Validate(); errValidate != nil {
