@@ -148,8 +148,11 @@ func reserveMatrixRoutes() []reserveMatrixRoute {
 }
 
 // reserveMatrixDrops are the rows that cannot exist. In both states every Claude
-// credential is gated, so a pick over claude alone refuses before its selector runs, and
-// with it the restore lookup and its refresh.
+// credential is gated, so a pick over claude alone gets the hold refusal from
+// reservePickLocked in pickNextLegacy, before its selector runs, and so before the
+// restore lookup and its refresh. The pickNextMixed restore rows of both states do reach
+// the refresh: codex stays ungated, so the selector asks the restorer, and only the
+// refresh's gate (refreshLocked) keeps the gated credential it answers from the caller.
 var reserveMatrixDrops = map[string]bool{
 	"manual-hold/pickNext/restore":          true,
 	"every-max-login-held/pickNext/restore": true,
