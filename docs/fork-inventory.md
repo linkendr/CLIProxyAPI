@@ -5,7 +5,7 @@ This fork (`patched`) carries features on top of upstream `main`. A daily sync m
 Two rules keep the merge cheap:
 
 - A feature lives in fork-owned files (most end in `_fork.go` or have a feature name upstream does not use). An upstream file keeps only a short call into them, away from the ends of lists where upstream appends.
-- `scripts/fork-footprint` counts the fork's lines in each upstream file and function and fails when a count rises above `docs/fork-footprint.tsv`, or when an upstream file with fork lines is missing from this page. A rise needs a decision in a pull request: lower the count elsewhere, or raise the budget with `go run ./scripts/fork-footprint -write` and say why.
+- `scripts/fork-footprint` counts the fork's lines in each upstream file and function and fails when a count rises above `docs/fork-footprint.tsv`. It also fails when an upstream file with fork lines has no row in a table on this page, or when a function with fork lines is not named in its file's rows. The first cell of a row holds the file paths, and the other cells name the functions, as `Func` or `Recv.Func`. A path named only in prose or in a "Fork files" list does not count. A rise needs a decision in a pull request: lower the count elsewhere, or raise the budget with `go run ./scripts/fork-footprint -write` and say why.
 
 ## Reserve gate
 
@@ -16,8 +16,8 @@ Keeps the last part of the Claude Max logins' weekly quota for exempt callers. I
 
 | Upstream file | Hook |
 |---|---|
-| `sdk/cliproxy/auth/conductor_selection.go` | `pickNextLegacy`, `pickNextMixedLegacy`: `reservePickLocked` after the candidate loop and `refreshLocked` in the session-restore refresh. `pickNext`, `pickNextMixedOnce`: `reserve.blocks` sends a gated request off the scheduler fast path. Upstream's `pickNextMixed` is renamed `pickNextMixedOnce`; the fork's `pickNextMixed` wraps it. |
-| `sdk/cliproxy/auth/conductor_cooldown.go` | `markResult`: `recordReserveResultLocked`, which also cools a Codex login whose main window is full (`quota_codex_full.go`). `setConfigSnapshotLocked`: `applyReserveGateConfig`. Upstream's `ResetQuota` body is `resetQuotaIf`; the fork's `ResetQuota` calls it. |
+| `sdk/cliproxy/auth/conductor_selection.go` | `pickNextLegacy`, `pickNextMixedLegacy`: `reservePickLocked` after the candidate loop and `refreshLocked` in the session-restore refresh. `pickNext`, `pickNextMixedOnce`: `reserveCheckFor`, and `reserve.blocks` sends a gated request off the scheduler fast path. Upstream's `pickNextMixed` is renamed `pickNextMixedOnce`; the fork's `pickNextMixed` wraps it. |
+| `sdk/cliproxy/auth/conductor_cooldown.go` | `markResult`: `recordReserveResultLocked`, which also cools a Codex login whose main window is full (`quota_codex_full.go`). `setConfigSnapshotLocked`: `applyReserveGateConfig`. Upstream's `ResetQuota` body is `resetQuotaIf`, which adds the `due` check, `clearReserveObservationsLocked` and the deferred `dropReserveReading`; the fork's `ResetQuota` (`conductor_cooldown_fork.go`) calls it. |
 | `sdk/cliproxy/auth/conductor_home.go` | Upstream's `pickHomeDispatchSelection` is renamed `dispatchHomeSelection`; the fork's `pickHomeDispatchSelection` gates Home dispatch and calls it. |
 | `sdk/cliproxy/auth/conductor.go` | `Manager` embeds `managerQuota`. |
 | `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: a hold refusal's headers. |
@@ -85,7 +85,7 @@ Upstream 429 rate-limit headers reach the client; `max-client-retry-after-second
 | `internal/api/server_reload.go` | `UpdateClientsContext`: `SetClientRetryAfterCapSeconds` on a change. |
 | `internal/api/server_routes.go` | `setupRoutes`: `clientRetryAfterCapMiddleware`. |
 | `sdk/api/handlers/handlers_errors.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`. |
-| `sdk/api/handlers/claude/code_handlers.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`; `toClaudeErrorWithResolvedStatus`: the error body's `reset_time` and `reset_seconds`. |
+| `sdk/api/handlers/claude/code_handlers.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`. `claudeErrorDetail`: the error body's `reset_time` and `reset_seconds` fields; `toClaudeErrorWithResolvedStatus` fills them with `claudeErrorResetFromText`. |
 | `sdk/api/handlers/openai/openai_responses_websocket_forward.go` | `buildResponsesWebsocketErrorPayload`: `capWebsocketRetryAfter`. |
 | `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: upstream rate-limit headers. |
 | `internal/runtime/executor/openai_compat_executor.go` | `statusErr` embeds `statusErrRateLimit`. |
@@ -116,7 +116,7 @@ The fork's settings live in fork structs that upstream's types embed inline, so 
 | `internal/config/config_types.go` | `RoutingConfig` embeds `ForkRoutingConfig` after `Strategy`; `ClaudeKey` embeds `ForkClaudeKey` after `APIKey`. |
 | `internal/config/config_v8.go` | `buildV8Paths`: `forkV8Prefixes`, after the list's closing brace. `ExpandV8Groups`: `validateForkV8Groups` at its start. |
 | `internal/config/parse.go` | See the reserve gate. |
-| `internal/watcher/diff/config_diff.go` | `BuildConfigChangeDetails`: `appendForkConfigChanges` at its start. |
+| `internal/watcher/diff/config_diff.go` | `BuildConfigChangeDetails`: `appendForkConfigChanges` after its nil check. |
 
 ## Other upstream files
 

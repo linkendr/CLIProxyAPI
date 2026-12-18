@@ -138,7 +138,17 @@ func TestFuncSpansRejectsBadGo(t *testing.T) {
 
 const fullBudget = "README.md\t2\ngone.txt\t2\np.go\t12\np.go:Keep\t3\np.go:New\t2\np.go:Old\t2\np.go:T.M\t1\n"
 
-const fullInventory = "# Fork inventory\n\n- `README.md`, `gone.txt`: docs.\n- `p.go`: Keep and New.\n"
+// fullInventory gives each file with fork lines a hook row and names each
+// function with fork lines in its file's rows.
+const fullInventory = `# Fork inventory
+
+| Upstream file | Hook |
+|---|---|
+| ` + "`README.md`" + ` | Docs. |
+| ` + "`gone.txt`" + ` | Deleted. |
+| ` + "`p.go`" + ` | ` + "`Keep`, `T.M`" + `. |
+| ` + "`p.go`" + ` | ` + "`New`" + ` replaces ` + "`Old`" + `. |
+`
 
 func TestRun(t *testing.T) {
 	repo := forkRepo(t)
@@ -205,12 +215,54 @@ func TestRun(t *testing.T) {
 		}
 	})
 
-	t.Run("file missing from the inventory fails", func(t *testing.T) {
-		code, out := runWith(t, fullBudget, "- `README.md`, `p.go`\n- gone.txt without backticks\n")
-		if code != 1 || !strings.Contains(out, "not named in inventory.md:\n  gone.txt\n") {
-			t.Errorf("exit %d, want 1 naming gone.txt:\n%s", code, out)
-		}
-	})
+	const noRow = "FAIL upstream files with fork lines and no hook row in inventory.md:\n"
+	const unnamed = "FAIL functions with fork lines not named in their file's hook rows in inventory.md:\n"
+	inventoryCases := []struct {
+		name, inventory, want string
+	}{
+		{
+			name:      "file with no row fails",
+			inventory: strings.Replace(fullInventory, "| `gone.txt` | Deleted. |\n", "", 1),
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "file named only in prose fails",
+			inventory: strings.Replace(fullInventory, "| `gone.txt` | Deleted. |\n", "", 1) + "\n- Fork files: `gone.txt`.\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "function not named in its file's rows fails",
+			inventory: strings.Replace(fullInventory, "`Keep`, ", "", 1) + "| `README.md` | `Keep` |\n",
+			want:      unnamed + "  p.go:Keep\n",
+		},
+		{
+			name:      "method under another receiver fails",
+			inventory: strings.Replace(fullInventory, "`T.M`", "`U.M`", 1),
+			want:      unnamed + "  p.go:T.M\n",
+		},
+		{
+			name:      "bare method name passes",
+			inventory: strings.Replace(fullInventory, "`T.M`", "`M`", 1),
+		},
+		{
+			name:      "names reach every path in a two-path cell",
+			inventory: strings.Replace(strings.Replace(fullInventory, "| `p.go` | `Keep`, `T.M`. |\n", "", 1), "| `README.md` | Docs. |", "| `README.md`, `p.go` | `Keep`, `T.M` |", 1),
+		},
+	}
+	for _, tc := range inventoryCases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out := runWith(t, fullBudget, tc.inventory)
+			if tc.want == "" {
+				if code != 0 || strings.Contains(out, "FAIL") {
+					t.Errorf("exit %d, want 0 and no FAIL:\n%s", code, out)
+				}
+				return
+			}
+			if code != 1 || !strings.Contains(out, tc.want) || strings.Count(out, "FAIL") != 1 {
+				t.Errorf("exit %d, want 1 and only:\n%s\ngot:\n%s", code, tc.want, out)
+			}
+		})
+	}
 
 	t.Run("missing upstream ref is an error that says how to add it", func(t *testing.T) {
 		writeFile(t, budget, fullBudget)

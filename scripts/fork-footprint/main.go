@@ -8,9 +8,14 @@
 // that holds it at HEAD, a removed line for the one that held it at base. The
 // default run fails when a key is above its count in -budget (default
 // docs/fork-footprint.tsv, one key<TAB>count line per key, a missing key
-// counts 0) or when a file with fork lines is not named as a backticked path
-// in -inventory (default docs/fork-inventory.md). -write rewrites the budget
-// from HEAD's counts. Run it in the repository with
+// counts 0), and when -inventory (default docs/fork-inventory.md) lacks a hook
+// row for a file with fork lines or does not name a function with fork lines
+// in that file's rows. A hook row is a Markdown table row: the backticked
+// tokens of its first cell are paths, and those of its other cells are names
+// that each of those paths gets. A function key path:Recv.Func is named by
+// Recv.Func or by Func. The inventory check reads HEAD's counts, which equal
+// the budget's at a head within budget. -write rewrites the budget from
+// HEAD's counts. Run it in the repository with
 // `go run ./scripts/fork-footprint [-write]`. Exit codes: 0 within budget or
 // after -write, 1 a check failed, 2 an error (flag, git, parse, missing file,
 // an -upstream ref the clone does not have);
@@ -77,7 +82,7 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 	var opt options
 	fs.StringVar(&opt.upstream, "upstream", "upstream/main", "upstream ref; the base is HEAD's merge base with it")
 	fs.StringVar(&opt.budget, "budget", "docs/fork-footprint.tsv", "budget file, one key<TAB>count line per key")
-	fs.StringVar(&opt.inventory, "inventory", "docs/fork-inventory.md", "file that must name each upstream file with fork lines")
+	fs.StringVar(&opt.inventory, "inventory", "docs/fork-inventory.md", "file whose table rows must name each upstream file and function with fork lines")
 	fs.BoolVar(&opt.write, "write", false, "rewrite the budget file from HEAD's counts")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -145,7 +150,7 @@ func execute(dir string, opt options, out io.Writer) (failed bool, err error) {
 	}
 
 	rises, falls := compare(budget, now)
-	missing := missingFromInventory(files, string(inventory))
+	noRow, unnamed := unhooked(now, files, hookRows(string(inventory)))
 	fmt.Fprintf(out, "fork footprint: %d lines in %d upstream files since %.10s\n", total, len(files), base)
 	if len(rises) > 0 {
 		fmt.Fprintf(out, "FAIL above budget in %s (a key not in the file has budget 0):\n", opt.budget)
@@ -156,18 +161,26 @@ func execute(dir string, opt options, out io.Writer) (failed bool, err error) {
 		fmt.Fprintf(out, "note: below budget in %s; lower it with -write:\n", opt.budget)
 		printChanges(out, falls)
 	}
-	if len(missing) > 0 {
-		fmt.Fprintf(out, "FAIL upstream files with fork lines not named in %s:\n", opt.inventory)
-		for _, path := range missing {
-			fmt.Fprintf(out, "  %s\n", path)
-		}
+	if len(noRow) > 0 {
+		fmt.Fprintf(out, "FAIL upstream files with fork lines and no hook row in %s:\n", opt.inventory)
+		printKeys(out, noRow)
 	}
-	return len(rises) > 0 || len(missing) > 0, nil
+	if len(unnamed) > 0 {
+		fmt.Fprintf(out, "FAIL functions with fork lines not named in their file's hook rows in %s:\n", opt.inventory)
+		printKeys(out, unnamed)
+	}
+	return len(rises) > 0 || len(noRow) > 0 || len(unnamed) > 0, nil
 }
 
 func printChanges(out io.Writer, changes []change) {
 	for _, c := range changes {
 		fmt.Fprintf(out, "  %s: budget %d, now %d\n", c.key, c.budget, c.now)
+	}
+}
+
+func printKeys(out io.Writer, keys []string) {
+	for _, k := range keys {
+		fmt.Fprintf(out, "  %s\n", k)
 	}
 }
 
@@ -398,23 +411,65 @@ func compare(budget, now counts) (rises, falls []change) {
 	return rises, falls
 }
 
-// missingFromInventory returns the files the inventory does not name as a
-// backticked path.
-func missingFromInventory(files []string, inventory string) []string {
-	named := map[string]bool{}
+// hookRows maps each path named in the first cell of an inventory table row
+// to the names in the other cells of all its rows. Header and separator rows
+// have no backticked path and add nothing.
+func hookRows(inventory string) map[string]map[string]bool {
+	rows := map[string]map[string]bool{}
 	for _, line := range strings.Split(inventory, "\n") {
-		parts := strings.Split(line, "`")
-		for i := 1; i < len(parts); i += 2 {
-			named[parts[i]] = true
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		cells := strings.Split(line, "|")[1:]
+		var names []string
+		for _, cell := range cells[1:] {
+			names = append(names, backticked(cell)...)
+		}
+		for _, path := range backticked(cells[0]) {
+			if rows[path] == nil {
+				rows[path] = map[string]bool{}
+			}
+			for _, name := range names {
+				rows[path][name] = true
+			}
 		}
 	}
-	var missing []string
+	return rows
+}
+
+// backticked returns the text between each pair of backticks.
+func backticked(text string) []string {
+	parts := strings.Split(text, "`")
+	var tokens []string
+	for i := 1; i < len(parts)-1; i += 2 {
+		tokens = append(tokens, parts[i])
+	}
+	return tokens
+}
+
+// unhooked returns the files with fork lines that have no hook row, and the
+// function keys with fork lines whose name, Recv.Func or Func, no row of
+// their file gives.
+func unhooked(now counts, files []string, rows map[string]map[string]bool) (noRow, unnamed []string) {
 	for _, f := range files {
-		if !named[f] {
-			missing = append(missing, f)
+		if rows[f] == nil {
+			noRow = append(noRow, f)
 		}
 	}
-	return missing
+	for _, key := range sortedKeys(now) {
+		path, fn, isFunc := strings.Cut(key, ":")
+		if !isFunc {
+			continue
+		}
+		method := fn
+		if _, m, isMethod := strings.Cut(fn, "."); isMethod {
+			method = m
+		}
+		if !rows[path][fn] && !rows[path][method] {
+			unnamed = append(unnamed, key)
+		}
+	}
+	return noRow, unnamed
 }
 
 func readBudget(path string) (counts, error) {
