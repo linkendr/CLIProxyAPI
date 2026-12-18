@@ -11,7 +11,7 @@ type ForkConfig struct {
 
 // ForkRoutingConfig holds the fork's routing settings, embedded inline in RoutingConfig.
 // The fork also adds two values for RoutingConfig.Strategy: "earliest-reset" picks the
-// credential whose usage window resets soonest, and "pace" spreads each credential's
+// credential whose weekly usage window resets soonest, and "pace" spreads each credential's
 // weekly quota over the time left in its window (tuned by Pace).
 type ForkRoutingConfig struct {
 	// Pace tunes the "pace" strategy. Hot-reloadable.

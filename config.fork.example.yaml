@@ -6,12 +6,13 @@
 routing:
   # The fork adds two values for routing.strategy: earliest-reset and pace.
   # strategy: "pace" # round-robin (default), weighted-round-robin, fill-first, earliest-reset, pace
-  # earliest-reset picks the available credential whose usage-limit window resets soonest, so quota
-  # is spent before it resets and the other credentials stay fresh. Reset times come from the last
-  # upstream response (Claude anthropic-ratelimit-unified-*-reset, Codex x-codex-primary/secondary-
-  # reset-after-seconds and reset-at) and from active cooldowns; they are kept in memory only, so
-  # they are unknown after a restart until each credential serves a request. Credentials with no
-  # known reset sort last, and credentials resetting in the same second rotate round-robin.
+  # earliest-reset picks the available credential whose weekly usage window resets soonest, so quota
+  # is spent before it resets and the other credentials stay fresh. Only weekly windows rank: Claude
+  # 7d and the model-scoped 7d_oi window, and the Codex secondary window. The 5-hour and Codex
+  # primary windows and cooldowns do not rank. Resets are read from the last upstream response and
+  # kept in memory only. A credential with no known weekly reset (new login, restart) is probed
+  # first, at most once per 10 minutes for a provider and model; after that it ranks behind known
+  # credentials. Credentials with the same weekly reset second rotate round-robin.
   # pace spreads each Claude credential's weekly quota over the time left in its window: it picks
   # the credential with the most remaining quota per remaining hour, (1 - utilization) / hours to
   # reset, from anthropic-ratelimit-unified-7d-* and, for models that report it (Fable), the
