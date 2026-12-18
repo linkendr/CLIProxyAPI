@@ -14,7 +14,7 @@
 // without outer pipes: the backticked tokens of its first cell are paths, and
 // those of its other cells are names
 // that each of those paths gets. A function key path:Recv.Func is named by
-// Recv.Func or by Func. The inventory check reads HEAD's counts, which equal
+// Recv.Func or by Func. The inventory check reads HEAD's counts, which are at most
 // the budget's at a head within budget. -write rewrites the budget from
 // HEAD's counts. Run it in the repository with
 // `go run ./scripts/fork-footprint [-write]`. Exit codes: 0 within budget or
@@ -447,14 +447,36 @@ func hookRows(inventory string) map[string]map[string]bool {
 }
 
 // tableCells splits a Markdown table row into its cells, with or without its
-// outer pipes; nil for a line with no pipe.
+// outer pipes; nil for a line with no pipe. As in GitHub's tables, an escaped
+// pipe (\|) is cell content, also inside a code span, and an unescaped pipe
+// ends the cell, also inside a code span.
 func tableCells(line string) []string {
 	line = strings.TrimSpace(line)
-	if !strings.Contains(line, "|") {
+	var cells []string
+	var cell strings.Builder
+	for i := 0; i < len(line); i++ {
+		switch {
+		case line[i] == '\\' && i+1 < len(line) && line[i+1] == '|':
+			cell.WriteByte('|')
+			i++
+		case line[i] == '|':
+			cells = append(cells, cell.String())
+			cell.Reset()
+		default:
+			cell.WriteByte(line[i])
+		}
+	}
+	if cells == nil {
 		return nil
 	}
-	line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
-	return strings.Split(line, "|")
+	cells = append(cells, cell.String())
+	if strings.HasPrefix(line, "|") {
+		cells = cells[1:]
+	}
+	if len(cells) > 1 && strings.HasSuffix(line, "|") && !strings.HasSuffix(line, `\|`) {
+		cells = cells[:len(cells)-1]
+	}
+	return cells
 }
 
 // isDelimiterRow reports whether each cell is dashes with optional alignment colons.

@@ -250,6 +250,15 @@ func TestRun(t *testing.T) {
 			want:      noRow + "  gone.txt\n",
 		},
 		{
+			name:      "escaped pipe stays in its cell",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`", "for the `a \\|\\| b` guard, `Keep`, `T.M`", 1),
+		},
+		{
+			name:      "unescaped pipe in a code span ends the cell",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`", "`T.M`. | `x | Keep` |", 1),
+			want:      unnamed + "  p.go:Keep\n",
+		},
+		{
 			name:      "bare method name passes",
 			inventory: strings.Replace(fullInventory, "`T.M`", "`M`", 1),
 		},

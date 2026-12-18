@@ -79,8 +79,8 @@ func reserveGateOn(mutate func(*internalconfig.ReserveGateConfig)) internalconfi
 	return gate
 }
 
-// withReserveGate sets cfg's reserve gate and returns cfg. It is the one line of these
-// tests that knows where the gate sits in Config.
+// withReserveGate sets cfg's reserve gate and returns cfg. The tests that build a
+// gated Config use it; a few still set cfg.Routing.ReserveGate fields directly.
 func withReserveGate(cfg *internalconfig.Config, gate internalconfig.ReserveGateConfig) *internalconfig.Config {
 	cfg.Routing.ReserveGate = gate
 	return cfg
