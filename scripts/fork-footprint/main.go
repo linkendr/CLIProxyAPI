@@ -22,10 +22,14 @@
 // cannot stand for the function that holds the fork lines; the check does not
 // prove that the holder calls the code named after its colon. A
 // backslash-escaped backtick is text. A fence line may have any indent, so a
-// fence in a nested list item hides its table; a line closes the fence when
-// it is indented as much as the opening line, or more but at most three
-// spaces, so a fence line indented four spaces stays inside a fence that opens
-// at the top level. A function
+// fence in a nested list item hides its table. As on GitHub, a fence belongs
+// to the list item that holds its opening line (the top level outside a list):
+// a line indented less than that item's content ends the item and the fence,
+// and a fence line at most three spaces deeper than the content closes it. An
+// opening line indented four or more past its item's content is code on
+// GitHub; this tool reads it as a fence whose content starts at that line's
+// indent. A paragraph line that GitHub reads as a lazy continuation of a list
+// item ends the item here. A function
 // key path:Recv.Func is named by Recv.Func or by Func. The inventory check
 // reads HEAD's counts, which are at most the budget's at a head within
 // budget. -write rewrites the budget from HEAD's counts. Run it in the
@@ -460,15 +464,28 @@ func hookRows(inventory string) map[string]map[string]bool {
 	rows := map[string]map[string]bool{}
 	lines := strings.Split(inventory, "\n")
 	inBody := false
+	var items []int
 	var openFence fence
 	for i, line := range lines {
+		rest := strings.TrimLeft(line, " ")
+		indent := len(line) - len(rest)
 		if openFence.run != "" {
-			if openFence.closedBy(line) {
-				openFence = fence{}
+			if rest == "" || indent >= openFence.content {
+				if openFence.closedBy(line) {
+					openFence = fence{}
+				}
+				continue
 			}
-			continue
+			openFence = fence{}
 		}
-		if openFence = fenceOpening(line); openFence.run != "" {
+		if rest != "" {
+			for len(items) > 0 && items[len(items)-1] > indent {
+				items = items[:len(items)-1]
+			}
+		}
+		var content string
+		items, content = listItems(items, line)
+		if openFence = fenceOpening(content, items); openFence.run != "" {
 			inBody = false
 			continue
 		}
@@ -498,16 +515,19 @@ func hookRows(inventory string) map[string]map[string]bool {
 }
 
 // fence is the backtick or tilde run that opened a fenced code block and the
-// indent of its line.
+// column where the content of the list item that holds it starts (0 at the
+// top level). A non-blank line indented less than content ends the item and
+// the fence.
 type fence struct {
-	run    string
-	indent int
+	run     string
+	content int
 }
 
-// fenceOpening returns the fence that line opens, with an empty run when line
-// opens none. Any indent is allowed, so that a fence nested in a list item is
-// one; this tool does not track list items.
-func fenceOpening(line string) fence {
+// fenceOpening returns the fence that line opens inside the list items whose
+// content columns are items, with an empty run when line opens none. Any
+// indent is allowed: a line indented four or more past the innermost item's
+// content gets its own indent as the fence's content column.
+func fenceOpening(line string, items []int) fence {
 	rest := strings.TrimLeft(line, " ")
 	if rest == "" || (rest[0] != '`' && rest[0] != '~') {
 		return fence{}
@@ -516,26 +536,64 @@ func fenceOpening(line string) fence {
 	if len(run) < 3 || (run[0] == '`' && strings.Contains(rest[len(run):], "`")) {
 		return fence{}
 	}
-	return fence{run: run, indent: len(line) - len(rest)}
+	indent := len(line) - len(rest)
+	content := 0
+	if len(items) > 0 {
+		content = items[len(items)-1]
+	}
+	if indent-content > 3 {
+		content = indent
+	}
+	return fence{run: run, content: content}
 }
 
-// closedBy reports whether line closes the fenced code block: a run of the
-// opening character at least as long, with nothing after it but spaces,
-// indented as much as the opening line or more but at most three spaces. A
-// closing fence may sit at most three spaces deeper than the block that holds
-// it, and that block's indent is at most the opening line's, so a deeper line
-// may still be code. A less indented line may end the list item that holds
-// the fence and then open a new one, so it does not close the fence either.
-// Both keep the fence open, which hides hook rows: the check then reports
-// them.
+// closedBy reports whether line, indented at least f.content, closes the
+// fenced code block: a run of the opening character at least as long, with
+// nothing after it but spaces, at most three spaces deeper than f.content. A
+// deeper fence line is code, so the fence stays open and hides hook rows: the
+// check then reports them.
 func (f fence) closedBy(line string) bool {
 	rest := strings.TrimLeft(line, " ")
-	indent := len(line) - len(rest)
-	if indent < f.indent || (indent > f.indent && indent > 3) || rest == "" || rest[0] != f.run[0] {
+	if len(line)-len(rest)-f.content > 3 || rest == "" || rest[0] != f.run[0] {
 		return false
 	}
 	n := runLen(rest, 0)
 	return n >= len(f.run) && strings.TrimSpace(rest[n:]) == ""
+}
+
+// listItems appends to items, the content columns of the open list items, the
+// content column of each list item that line starts, and returns line with its
+// list markers blanked to spaces. A marker is -, + or *, or one to nine digits
+// and . or ), then a space or the end of the line. The item's content starts
+// after the spaces that follow the marker, or one space after it when they
+// are five or more or end the line.
+func listItems(items []int, line string) ([]int, string) {
+	col := len(line) - len(strings.TrimLeft(line, " "))
+	for {
+		end := col
+		switch {
+		case end < len(line) && strings.IndexByte("-+*", line[end]) >= 0:
+			end++
+		default:
+			for end < len(line) && end-col < 9 && line[end] >= '0' && line[end] <= '9' {
+				end++
+			}
+			if end == col || end == len(line) || (line[end] != '.' && line[end] != ')') {
+				return items, line
+			}
+			end++
+		}
+		if end < len(line) && line[end] != ' ' {
+			return items, line
+		}
+		after := len(line) - len(strings.TrimLeft(line[end:], " ")) - end
+		line = line[:col] + strings.Repeat(" ", end-col) + line[end:]
+		if after > 4 || end+after == len(line) {
+			return append(items, end+1), line
+		}
+		items = append(items, end+after)
+		col = end + after
+	}
 }
 
 // tableCells splits a Markdown table row into its cells, with or without its
