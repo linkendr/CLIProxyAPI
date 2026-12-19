@@ -566,10 +566,11 @@ func (f fence) closedBy(line string) bool {
 // list markers blanked to spaces. A marker is -, + or *, or one to nine digits
 // and . or ), then a space or the end of the line. The item's content starts
 // after the spaces that follow the marker, or one space after it when they
-// are five or more or end the line.
+// are five or more or end the line. As in CommonMark, a thematic break such as
+// * * * or - - - is not a list item, so listItems stops at one.
 func listItems(items []int, line string) ([]int, string) {
 	col := len(line) - len(strings.TrimLeft(line, " "))
-	for {
+	for !thematicBreak(line[col:]) {
 		end := col
 		switch {
 		case end < len(line) && strings.IndexByte("-+*", line[end]) >= 0:
@@ -594,6 +595,17 @@ func listItems(items []int, line string) ([]int, string) {
 		items = append(items, end+after)
 		col = end + after
 	}
+	return items, line
+}
+
+// thematicBreak reports whether s is a thematic break: three or more of one
+// of -, * or _, with only spaces or tabs between and after them.
+func thematicBreak(s string) bool {
+	s = strings.TrimRight(s, " \t")
+	if s == "" || strings.IndexByte("-*_", s[0]) < 0 {
+		return false
+	}
+	return strings.Count(s, s[:1]) >= 3 && strings.Trim(s, s[:1]+" \t") == ""
 }
 
 // tableCells splits a Markdown table row into its cells, with or without its
