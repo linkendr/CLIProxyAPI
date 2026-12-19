@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -71,11 +72,11 @@ func (m *Manager) reservePickLocked(opts cliproxyexecutor.Options, candidates, a
 func (p *reservePick) filterLocked(candidates, affinity *[]*Auth) error {
 	*affinity = p.keep(*affinity)
 	pool := *candidates
-	*candidates = p.keep(pool)
-	if len(*candidates) > 0 {
+	if slices.ContainsFunc(pool, p.leaves) {
+		*candidates = p.keep(pool)
 		return nil
 	}
-	// keep filters in place and kept nothing, so pool still holds every candidate.
+	*candidates = nil
 	var gated []*Auth
 	for _, candidate := range pool {
 		if !p.withholds(candidate) {
@@ -92,23 +93,23 @@ func (p *reservePick) filterLocked(candidates, affinity *[]*Auth) error {
 func (p *reservePick) keep(pool []*Auth) []*Auth {
 	kept := pool[:0]
 	for _, candidate := range pool {
-		if !p.removes(candidate) {
+		if p.leaves(candidate) {
 			kept = append(kept, candidate)
 		}
 	}
 	return kept
 }
 
-// removes reports whether the gate keeps candidate from the caller: a withheld credit
-// key or a gated credential. reserveCheck.blocks can update the hold book, so it runs
-// once per candidate.
-func (p *reservePick) removes(candidate *Auth) bool {
+// leaves reports whether the gate leaves candidate to the caller: neither a withheld
+// credit key nor a gated credential. reserveCheck.blocks can update the hold book, so
+// it runs once per candidate.
+func (p *reservePick) leaves(candidate *Auth) bool {
 	removed, seen := p.removed[candidate.ID]
 	if !seen {
 		removed = p.withholds(candidate) || p.check.blocks(candidate)
 		p.removed[candidate.ID] = removed
 	}
-	return removed
+	return !removed
 }
 
 func (p *reservePick) withholds(candidate *Auth) bool {
