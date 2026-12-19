@@ -2910,14 +2910,14 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 						}
 						liveCandidates = append(liveCandidates, cand)
 					}
-					if affinityCopy, errRefresh := reserve.refreshLocked(&liveCandidates, &liveAffinity); errRefresh != nil {
-						m.mu.RUnlock()
-						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errRefresh
-					}
+					errFilter := reserve.filterLocked(&liveCandidates, &liveAffinity)
 					affinityCopy := cloneAuthSlice(liveAffinity)
 					if len(liveCandidates) == 0 {
 						m.mu.RUnlock()
 						freshTransient := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow)
+						if errFilter != nil {
+							return nil, affinityCopy, freshTransient, errFilter
+						}
 						return nil, affinityCopy, freshTransient, &Error{Code: "auth_not_found", Message: "no auth available"}
 					}
 					_, freshSelectorAuths, errFresh := m.availableAuthsForSelector(ctx, selector, liveCandidates, provider, model, checkNow, schedulerAcross, opts.Headers)
@@ -3498,14 +3498,14 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 						}
 						liveCandidates = append(liveCandidates, cand)
 					}
-					if affinityCopy, errRefresh := reserve.refreshLocked(&liveCandidates, &liveAffinity); errRefresh != nil {
-						m.mu.RUnlock()
-						return nil, affinityCopy, m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow), errRefresh
-					}
+					errFilter := reserve.filterLocked(&liveCandidates, &liveAffinity)
 					affinityCopy := cloneAuthSlice(liveAffinity)
 					if len(liveCandidates) == 0 {
 						m.mu.RUnlock()
 						freshTransient := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinityCopy, model, opts, checkNow)
+						if errFilter != nil {
+							return nil, affinityCopy, freshTransient, errFilter
+						}
 						return nil, affinityCopy, freshTransient, &Error{Code: "auth_not_found", Message: "no auth available"}
 					}
 					_, freshSelectorAuths, errFresh := m.availableAuthsForSelector(ctx, selector, liveCandidates, "mixed", model, checkNow, schedulerAcross, opts.Headers)

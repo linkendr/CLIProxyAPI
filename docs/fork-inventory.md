@@ -16,7 +16,7 @@ Keeps the last part of the Claude Max logins' weekly quota for exempt callers. I
 
 | Upstream file | Hook |
 |---|---|
-| `sdk/cliproxy/auth/conductor_selection.go` | `pickNextLegacy`, `pickNextMixedLegacy`: `reservePickLocked` after the candidate loop and `refreshLocked` in the session-restore refresh. `pickNext`, `pickNextMixedOnce`: `reserveCheckFor`, and `reserve.blocks` sends a gated request off the scheduler fast path. Upstream's `pickNextMixed` is renamed `pickNextMixedOnce`; the fork's `pickNextMixed` wraps it. |
+| `sdk/cliproxy/auth/conductor_selection.go` | `pickNextLegacy`, `pickNextMixedLegacy`: `reservePickLocked` after the candidate loop and `filterLocked` in the session-restore refresh. `pickNext`, `pickNextMixedOnce`: `reserveCheckFor`, and `reserve.blocks` sends a gated request off the scheduler fast path. Upstream's `pickNextMixed` is renamed `pickNextMixedOnce`; the fork's `pickNextMixed` wraps it. |
 | `sdk/cliproxy/auth/conductor_cooldown.go` | `markResult`: `recordQuotaResultLocked`, which also cools a Codex login whose main window is full (`quota_codex_full.go`). `setConfigSnapshotLocked`: `applyReserveGateConfig`. Upstream's `ResetQuota` body is `resetQuotaIf`, which adds the `due` check, `clearReserveObservationsLocked` and the deferred `dropReserveReading`; the fork's `ResetQuota` (`conductor_cooldown_fork.go`) calls it. |
 | `sdk/cliproxy/auth/conductor_home.go` | Upstream's `pickHomeDispatchSelection` is renamed `dispatchHomeSelection`; the fork's `pickHomeDispatchSelection` gates Home dispatch and calls it. |
 | `sdk/cliproxy/auth/conductor.go` | `Manager` embeds `managerQuota`. |

@@ -52,52 +52,51 @@ type reservePick struct {
 // loop. It removes the credit keys withheld from the caller and the gated credentials
 // from the pinned-accounting pool, then from the selection and affinity pools
 // (filterLocked). The pick keeps the returned reservePick for its session-restore
-// refresh (refreshLocked). The caller holds m.mu (read).
+// refresh. The caller holds m.mu (read).
 func (m *Manager) reservePickLocked(opts cliproxyexecutor.Options, candidates, accounting, affinity *[]*Auth) (*reservePick, error) {
 	pick := &reservePick{check: m.reserveCheckForLocked(opts), removed: make(map[string]bool)}
 	pick.creditWithheld = m.reserveWithholdsCredit(opts.Metadata)
-	*accounting, _ = pick.keep(*accounting)
+	*accounting = pick.keep(*accounting)
 	return pick, pick.filterLocked(candidates, affinity)
-}
-
-// refreshLocked is filterLocked for a session-restore refresh
-// (sessionBindingRestoreLiveEvaluator.refreshCandidates), which rebuilds the pools from
-// m.auths after the pick: it drops what the pick dropped, so a restore never offers a
-// credit key or a gated credential the pick withheld. A candidate the pick did not ask
-// (one added since, or one the pick's loop passed over as tried) is asked now, with the
-// pick's check. With the hold refusal it also returns a copy of the affinity pool for
-// the refusal, taken here because the caller holds m.mu (read): MarkResult writes the
-// live credentials once the caller releases it.
-func (p *reservePick) refreshLocked(candidates, affinity *[]*Auth) ([]*Auth, error) {
-	if errHold := p.filterLocked(candidates, affinity); errHold != nil {
-		return cloneAuthSlice(*affinity), errHold
-	}
-	return nil, nil
 }
 
 // filterLocked removes what the gate keeps from the caller from the selection and
 // affinity pools, and returns the hold refusal when that emptied the selection pool.
-// The caller holds m.mu (read).
+// The session-restore refresh (sessionBindingRestoreLiveEvaluator.refreshCandidates)
+// rebuilds the pools from m.auths after the pick and calls it again: it drops what the
+// pick dropped, so a restore never offers a credit key or a gated credential the pick
+// withheld. A candidate the pick did not ask (one added since, or one the pick's loop
+// passed over as tried) is asked now, with the pick's check. The caller holds m.mu
+// (read).
 func (p *reservePick) filterLocked(candidates, affinity *[]*Auth) error {
-	*affinity, _ = p.keep(*affinity)
+	*affinity = p.keep(*affinity)
+	pool := *candidates
+	*candidates = p.keep(pool)
+	if len(*candidates) > 0 {
+		return nil
+	}
+	// keep filters in place and kept nothing, so pool still holds every candidate.
 	var gated []*Auth
-	*candidates, gated = p.keep(*candidates)
-	return p.holdError(*candidates, gated)
-}
-
-// keep filters pool in place to the candidates the gate leaves to the caller. It also
-// returns the removed candidates that are not withheld credit keys, for the hold
-// refusal.
-func (p *reservePick) keep(pool []*Auth) (kept, gated []*Auth) {
-	kept = pool[:0]
 	for _, candidate := range pool {
-		if !p.removes(candidate) {
-			kept = append(kept, candidate)
-		} else if !p.withholds(candidate) {
+		if !p.withholds(candidate) {
 			gated = append(gated, candidate)
 		}
 	}
-	return kept, gated
+	if len(gated) == 0 {
+		return nil
+	}
+	return p.check.holdError(gated)
+}
+
+// keep filters pool in place to the candidates the gate leaves to the caller.
+func (p *reservePick) keep(pool []*Auth) []*Auth {
+	kept := pool[:0]
+	for _, candidate := range pool {
+		if !p.removes(candidate) {
+			kept = append(kept, candidate)
+		}
+	}
+	return kept
 }
 
 // removes reports whether the gate keeps candidate from the caller: a withheld credit
@@ -114,14 +113,6 @@ func (p *reservePick) removes(candidate *Auth) bool {
 
 func (p *reservePick) withholds(candidate *Auth) bool {
 	return p.creditWithheld && isClaudeCreditKey(candidate)
-}
-
-// holdError returns the hold refusal when the gate removed every candidate.
-func (p *reservePick) holdError(candidates, gated []*Auth) error {
-	if len(candidates) > 0 || len(gated) == 0 {
-		return nil
-	}
-	return p.check.holdError(gated)
 }
 
 // pickNextMixed selects the credential of one attempt. At a quota dead end, where no Max
