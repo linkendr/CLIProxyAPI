@@ -319,9 +319,18 @@ func TestRun(t *testing.T) {
 			want:      noRow + "  gone.txt\n",
 		},
 		{
-			name:      "fence line less indented than its opening does not close it",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n  ```\n```\n" + goneTable + "```\n",
-			want:      noRow + "  gone.txt\n",
+			name:      "fence line at column 0 closes a top-level fence indented 2",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n  ```\n  x\n```\n\n" + goneTable,
+		},
+		{
+			name:      "line less indented than a list item ends the item's fence",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n- a\n  ```\n  x\nb\n\n" + goneTable,
+		},
+		{
+			name: "fence line at column 0 ends a list item's fence and opens a new one",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n- a\n  ```\n  x\n```\n```\n\n- b\n  ```\n  " +
+				strings.ReplaceAll(goneTable, "\n", "\n  ") + "```\n",
+			want: noRow + "  gone.txt\n",
 		},
 		{
 			name:      "fence line deeper than its opening but at most three spaces closes it",
