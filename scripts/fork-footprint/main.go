@@ -26,11 +26,18 @@
 // to the list item that holds its opening line (the top level outside a list):
 // a line indented less than that item's content ends the item and the fence,
 // and a fence line at most three spaces deeper than the content closes it. An
-// opening line indented four or more past its item's content is code on
-// GitHub; this tool reads it as a fence whose content starts at that line's
-// indent. A paragraph line that GitHub reads as a lazy continuation of a list
-// item ends the item here. A function
-// key path:Recv.Func is named by Recv.Func or by Func. The inventory check
+// opening line indented four or more past its item's content (the top level
+// included) is indented code on GitHub; this tool reads it as a fence whose
+// content starts at that line's indent, so the first non-blank line indented
+// less than that ends it (GitHub ends indented code at a line indented less
+// than four past the content). A list marker starts an item where CommonMark's
+// does: not on a thematic break, an item with nothing after its marker ends if
+// a blank line follows, and a line that would continue paragraph text starts
+// an item only with a bullet or the number 1 and text after it, so a lone -
+// under paragraph text underlines a heading and 2. continues the paragraph. A
+// paragraph line that GitHub reads as a lazy continuation of a list item ends
+// the item here and is paragraph text at its own indent. A function key
+// path:Recv.Func is named by Recv.Func or by Func. The inventory check
 // reads HEAD's counts, which are at most the budget's at a head within
 // budget. -write rewrites the budget from HEAD's counts. Run it in the
 // repository with
@@ -466,6 +473,10 @@ func hookRows(inventory string) map[string]map[string]bool {
 	inBody := false
 	var items []int
 	var openFence fence
+	// para is the number of list items around the paragraph text of the line
+	// before, or -1 when that line held none. emptyItem is set when the line
+	// before started a list item with nothing after its marker.
+	para, emptyItem := -1, false
 	for i, line := range lines {
 		rest := strings.TrimLeft(line, " ")
 		indent := len(line) - len(rest)
@@ -478,24 +489,37 @@ func hookRows(inventory string) map[string]map[string]bool {
 			}
 			openFence = fence{}
 		}
-		if rest != "" {
-			for len(items) > 0 && items[len(items)-1] > indent {
+		if rest == "" {
+			if emptyItem { // as in CommonMark, an item that starts blank ends at a blank line
 				items = items[:len(items)-1]
 			}
-		}
-		var content string
-		items, content = listItems(items, line)
-		if openFence = fenceOpening(content, items); openFence.run != "" {
-			inBody = false
+			inBody, para, emptyItem = false, -1, false
 			continue
+		}
+		for len(items) > 0 && items[len(items)-1] > indent {
+			items = items[:len(items)-1]
+		}
+		open := len(items)
+		var blanked string
+		items, blanked = listItems(items, line, para == open)
+		continues := para == open && len(items) == open
+		emptyItem = len(items) > open && strings.TrimSpace(blanked) == ""
+		if openFence = fenceOpening(blanked, items); openFence.run != "" {
+			inBody, para = false, -1
+			continue
+		}
+		col := 0
+		if len(items) > 0 {
+			col = items[len(items)-1]
 		}
 		cells := tableCells(line)
-		switch {
-		case cells == nil:
-			inBody = false
-			continue
-		case !inBody:
-			inBody = i > 0 && tableCells(lines[i-1]) != nil && isDelimiterRow(cells)
+		body := inBody && cells != nil
+		inBody = body || (cells != nil && i > 0 && tableCells(lines[i-1]) != nil && isDelimiterRow(cells))
+		para = -1
+		if !inBody && paragraphText(blanked, col, continues) {
+			para = len(items)
+		}
+		if !body {
 			continue
 		}
 		var names []string
@@ -567,8 +591,10 @@ func (f fence) closedBy(line string) bool {
 // and . or ), then a space or the end of the line. The item's content starts
 // after the spaces that follow the marker, or one space after it when they
 // are five or more or end the line. As in CommonMark, a thematic break such as
-// * * * or - - - is not a list item, so listItems stops at one.
-func listItems(items []int, line string) ([]int, string) {
+// * * * or - - - is not a list item, so listItems stops at one. When the line
+// would continue paragraph text (inParagraph), its first marker starts an
+// item only if text follows it and, for an ordered marker, its number is 1.
+func listItems(items []int, line string, inParagraph bool) ([]int, string) {
 	col := len(line) - len(strings.TrimLeft(line, " "))
 	for !thematicBreak(line[col:]) {
 		end := col
@@ -579,7 +605,8 @@ func listItems(items []int, line string) ([]int, string) {
 			for end < len(line) && end-col < 9 && line[end] >= '0' && line[end] <= '9' {
 				end++
 			}
-			if end == col || end == len(line) || (line[end] != '.' && line[end] != ')') {
+			if end == col || end == len(line) || (line[end] != '.' && line[end] != ')') ||
+				(inParagraph && strings.TrimLeft(line[col:end], "0") != "1") {
 				return items, line
 			}
 			end++
@@ -588,14 +615,43 @@ func listItems(items []int, line string) ([]int, string) {
 			return items, line
 		}
 		after := len(line) - len(strings.TrimLeft(line[end:], " ")) - end
+		if inParagraph && end+after == len(line) {
+			return items, line
+		}
 		line = line[:col] + strings.Repeat(" ", end-col) + line[end:]
 		if after > 4 || end+after == len(line) {
 			return append(items, end+1), line
 		}
 		items = append(items, end+after)
 		col = end + after
+		inParagraph = false
 	}
 	return items, line
+}
+
+// paragraphText reports whether blanked, a non-blank line with its list
+// markers blanked, is paragraph text in the list item whose content starts at
+// col, given whether the line before it was paragraph text there
+// (inParagraph). Indented code, a thematic break, an ATX heading and a setext
+// underline (a line of - or = under paragraph text) are not.
+func paragraphText(blanked string, col int, inParagraph bool) bool {
+	t := strings.TrimRight(strings.TrimLeft(blanked, " "), " \t")
+	if t == "" {
+		return false
+	}
+	if len(blanked)-len(strings.TrimLeft(blanked, " "))-col > 3 {
+		return inParagraph
+	}
+	hashes := len(t) - len(strings.TrimLeft(t, "#"))
+	switch {
+	case thematicBreak(t):
+		return false
+	case hashes >= 1 && hashes <= 6 && (hashes == len(t) || t[hashes] == ' ' || t[hashes] == '\t'):
+		return false
+	case inParagraph && (t[0] == '-' || t[0] == '=') && strings.Trim(t, t[:1]) == "":
+		return false
+	}
+	return true
 }
 
 // thematicBreak reports whether s is a thematic break: three or more of one
