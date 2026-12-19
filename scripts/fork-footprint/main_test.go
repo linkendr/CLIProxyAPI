@@ -368,6 +368,76 @@ func TestRun(t *testing.T) {
 			want:      noRow + "  gone.txt\n",
 		},
 		{
+			name:      "2. after an HTML comment starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n<!-- Note -->" + "\n2. a\n   ```\n   x\nb\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "2. after a block quote heading starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n> # Note" + "\n2. a\n   ```\n   x\nb\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "2. after a multi-line HTML comment starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n<!--\nNote\n-->" + "\n2. a\n   ```\n   x\nb\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "2. after a lazy continuation line starts the next item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n1. a\nlazy\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "2. after two lazy continuation lines starts the next item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n1. a\nlazy\nmore\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "2. indented to the item after a lazy line continues its paragraph",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n1. a\nlazy\n   2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "2. after a block quote starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n> note\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "2. after a one-line HTML comment starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n<!-- note -->\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "a lone - after a block quote starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n> note\n-\n" + "  ```\n  y\n```\n\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "text after a one-line HTML comment is paragraph text",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n<!-- Note -->\ntext" + "\n2. x\n   ```\n   y\n```\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "text after a multi-line HTML comment is paragraph text",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n<!--\nNote\n-->\ntext" + "\n2. x\n   ```\n   y\n```\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "text after an HTML block that ends at a blank line is paragraph text",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n<div>\n\ntext" + "\n2. x\n   ```\n   y\n```\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "a lone open tag does not interrupt paragraph text",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\ntext\n<span>" + "\n2. x\n   ```\n   y\n```\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "2. after a link reference definition continues paragraph text",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n[ref]: /example" + "\n2. x\n   ```\n   y\n```\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
 			name:      "1. interrupts paragraph text",
 			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\ntext\n1. a\n   ```\n   x\nb\n\n" + goneTable,
 		},
