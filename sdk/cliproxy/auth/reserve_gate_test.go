@@ -858,6 +858,41 @@ func TestReserveGateOnSchedulerFastPathWithoutCreditKey(t *testing.T) {
 // so a login the reserve gate blocks must not enter the weighted accounting pool. With
 // the shared reserve the gate blocks a Max login only while every Max login is held, so
 // the pinned credential that still serves is one of another provider on a mixed route.
+// The gate takes the withheld credit key and the gated Max logins out of the affinity
+// pool as well as the selection pool, at the pick and again at its session-restore
+// refresh: the session-affinity selector reads that pool for the logins of its bound
+// sessions.
+func TestReserveGateKeepsWithheldAndGatedOutOfAffinityPool(t *testing.T) {
+	rig := newReserveRig(t, &FillFirstSelector{}, true, reserveGateOn(nil))
+	rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
+	rig.observe(t, rig.b, "7d", 1.00, time.Now().Add(90*time.Minute))
+	rig.manager.mu.RLock()
+	pool := func() []*Auth {
+		var auths []*Auth
+		for _, id := range []string{rig.a, rig.b, rig.credit, rig.codex} {
+			auths = append(auths, rig.manager.auths[id])
+		}
+		return auths
+	}
+	candidates, accounting, affinity := pool(), pool(), pool()
+	reserve, errPick := rig.manager.reservePickLocked(reserveOpts(reserveTestUserKey, ""), &candidates, &accounting, &affinity)
+	liveCandidates, liveAffinity := pool(), pool()
+	errRefresh := reserve.filterLocked(&liveCandidates, &liveAffinity)
+	rig.manager.mu.RUnlock()
+	if errPick != nil || errRefresh != nil {
+		t.Fatalf("pick err %v, refresh err %v, want none: codex is left to the caller", errPick, errRefresh)
+	}
+	for name, got := range map[string][]*Auth{"pick": affinity, "refresh": liveAffinity} {
+		if len(got) != 1 || got[0].ID != rig.codex {
+			ids := make([]string, 0, len(got))
+			for _, auth := range got {
+				ids = append(ids, auth.ID)
+			}
+			t.Errorf("%s affinity pool = %v, want only %s", name, ids, rig.codex)
+		}
+	}
+}
+
 func TestReserveGateExcludesHeldPeerFromPinnedAccounting(t *testing.T) {
 	weighted := &WeightedRoundRobinSelector{}
 	rig := newReserveRig(t, weighted, true, reserveGateOn(nil))

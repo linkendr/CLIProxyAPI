@@ -96,8 +96,7 @@ func TestSessionRestoreRefreshHoldClonesUnderLock(t *testing.T) {
 // refresh's RUnlock.
 func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 	// outcome is what the caller sees: the result (pickResult), the restore lookups, and
-	// whether the selector ran. Within the pick only SessionAffinitySelector.Pick records
-	// the request's canonical session ID.
+	// whether the selector ran.
 	type outcome struct {
 		result      string
 		lookups     int
@@ -105,33 +104,31 @@ func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 	}
 	manualHold := reserveGateOn(func(g *internalconfig.ReserveGateConfig) { g.Hold = true })
 	cases := []struct {
-		name   string
-		gate   internalconfig.ReserveGateConfig
-		before func(*testing.T, *reserveRig) (tried map[string]struct{})
-		want   outcome
+		name     string
+		gate     internalconfig.ReserveGateConfig
+		rebindOn string
+		before   func(*testing.T, *reserveRig) (tried map[string]struct{})
+		want     outcome
 	}{
-		{name: "gate leaves the pool", gate: reserveGateOn(nil), want: outcome{"pick", 1, true}},
-		{name: "manual hold", gate: manualHold, want: outcome{"hold", 0, false}},
-		{name: "every Max login held", gate: reserveGateOn(nil), want: outcome{"hold", 0, false}, before: func(t *testing.T, rig *reserveRig) map[string]struct{} {
+		{name: "gate leaves the pool", gate: reserveGateOn(nil), want: outcome{result: "pick", lookups: 1, selectorRan: true}},
+		{name: "manual hold", gate: manualHold, want: outcome{result: "hold"}},
+		{name: "every Max login held", gate: reserveGateOn(nil), want: outcome{result: "hold"}, before: func(t *testing.T, rig *reserveRig) map[string]struct{} {
 			rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
 			rig.observe(t, rig.b, "7d", 1.00, time.Now().Add(90*time.Minute))
 			return nil
 		}},
 		// The gate withholds the credit key, and no gated credential is left to name in a
 		// hold refusal.
-		{name: "only a withheld credit key left", gate: reserveGateOn(nil), want: outcome{"auth_not_found", 0, false}, before: func(_ *testing.T, rig *reserveRig) map[string]struct{} {
+		{name: "only a withheld credit key left", gate: reserveGateOn(nil), want: outcome{result: "auth_not_found"}, before: func(_ *testing.T, rig *reserveRig) map[string]struct{} {
 			return map[string]struct{}{rig.a: {}, rig.b: {}}
 		}},
-		{name: "manual hold, every login tried, never rebind", gate: manualHold, want: outcome{"auth_not_found", 0, true}, before: func(t *testing.T, rig *reserveRig) map[string]struct{} {
-			never := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}, RebindOn: SessionAffinityRebindOnNever})
-			t.Cleanup(never.Stop)
-			rig.manager.SetSelector(never)
+		{name: "manual hold, every login tried, never rebind", gate: manualHold, rebindOn: SessionAffinityRebindOnNever, want: outcome{result: "auth_not_found", selectorRan: true}, before: func(_ *testing.T, rig *reserveRig) map[string]struct{} {
 			return map[string]struct{}{rig.a: {}, rig.b: {}, rig.credit: {}}
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}})
+			sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}, RebindOn: tc.rebindOn})
 			rig := newReserveRig(t, sel, false, tc.gate)
 			var tried map[string]struct{}
 			if tc.before != nil {
@@ -141,24 +138,25 @@ func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 			rig.manager.SetPluginScheduler(plugin)
 			opts := newExplicitSessionOpts("single-provider-" + tc.name)
 			_, _, err := rig.manager.pickNextLegacy(context.Background(), "claude", reserveTestClaudeModel, opts, tried)
-			got := outcome{result: pickResult(err), selectorRan: opts.Metadata[cliproxyexecutor.CanonicalSessionIDMetadataKey] != nil}
+			got := outcome{result: pickResult(t, err), selectorRan: opts.Metadata[cliproxyexecutor.CanonicalSessionIDMetadataKey] != nil}
 			_, _, got.lookups, _, _, _ = plugin.stats()
 			if got != tc.want {
-				t.Fatalf("got %+v (err %v), want %+v", got, err, tc.want)
+				t.Fatalf("got %+v (err %v), want %+v; selectorRan reads the canonical session ID that SessionAffinitySelector.Pick records, so a change there also changes it", got, err, tc.want)
 			}
 		})
 	}
 }
 
 // pickResult names a pick's result: "pick", "hold" for the reserve hold refusal, or the
-// error code.
-func pickResult(err error) string {
-	var hold *reserveHoldError
+// error code. A hold refusal must also be the 429 with the Anthropic error body.
+func pickResult(t *testing.T, err error) string {
+	t.Helper()
 	var authErr *Error
 	switch {
 	case err == nil:
 		return "pick"
-	case errors.As(err, &hold):
+	case errors.As(err, new(*reserveHoldError)):
+		requireReserveHold(t, err)
 		return "hold"
 	case errors.As(err, &authErr):
 		return authErr.Code
