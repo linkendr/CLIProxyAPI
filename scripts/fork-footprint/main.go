@@ -11,41 +11,11 @@
 // counts 0), and when -inventory (default docs/fork-inventory.md) lacks a hook
 // row for a file with fork lines or does not name a function with fork lines
 // in that file's rows. A hook row is a body row of a Markdown table outside a
-// fenced code block, with or without outer pipes: the code spans of its first
-// cell are paths, and in its other cells each code span of a list that ends
-// in a colon (`Func`: or `A`, `B` and `C`:, a space before the colon allowed)
-// is a name that each of those paths gets. The list's items are joined by a
-// comma, "and" or both; other text between two spans ends the list, so
-// `A` or `B`: and `A`/`B`: name only B, and `A` (`f.go`): and **`A`**: name
-// nothing. A code span after a colon, up to the next period in its cell, or in
-// other prose is not a name, so `A`: `B` and `C`: names only A and a callee
-// cannot stand for the function that holds the fork lines; the check does not
-// prove that the holder calls the code named after its colon. A
-// backslash-escaped backtick is text. A fence line may have any indent, so a
-// fence in a nested list item hides its table. As on GitHub, a fence belongs
-// to the list item that holds its opening line (the top level outside a list):
-// a line indented less than that item's content ends the item and the fence,
-// and a fence line at most three spaces deeper than the content closes it. An
-// opening line indented four or more past its item's content (the top level
-// included) is indented code on GitHub; this tool reads it as a fence whose
-// content starts at that line's indent, so the first non-blank line indented
-// less than that ends it. Every list marker that is not a thematic break starts
-// an item here, and this tool does not follow every CommonMark block start, so
-// it differs from GitHub in more forms than the known ones that follow. A
-// paragraph line that GitHub reads as a lazy continuation of a list item ends
-// the item here. At a lone marker that a blank line follows, GitHub starts an
-// empty item and ends it at the blank line; this tool keeps the item open
-// across the blank line. GitHub starts no item at a - that underlines a
-// heading, at a number other than 1 that would start a new list directly after
-// paragraph text, at an empty marker directly after paragraph text or at a
-// marker inside an HTML block; this tool does. In each form but the first a
-// fence opened in that item and a table fenced after it can count here while
-// GitHub shows them as code, so do not write the inventory in these forms.
-// Matching each CommonMark block start would be a Markdown parser of its own:
-// each attempt to add these rules made a new input count a fenced table. A
-// function key path:Recv.Func is named by Recv.Func or by Func. The inventory
-// check reads HEAD's counts, which are at most the budget's at a head within
-// budget.
+// fenced code block. A function key path:Recv.Func is named by Recv.Func or by
+// Func. docs/fork-inventory.md states the form of a hook row and its names,
+// how this tool reads fences and list items, and the known forms in which it
+// differs from GitHub. The inventory check reads HEAD's counts, which are at
+// most the budget's at a head within budget.
 // -write rewrites the budget from HEAD's counts. Run it in the repository with
 // `go run ./scripts/fork-footprint [-write]`. Exit codes: 0 within budget or
 // after -write, 1 a check failed, 2 an error (flag, git, parse, missing file,

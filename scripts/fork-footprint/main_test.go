@@ -150,6 +150,12 @@ const fullInventory = `# Fork inventory
 | ` + "`p.go`" + ` | ` + "`Old` and `New`: `New` replaces `Old`" + `. |
 `
 
+const goneRow = "| `gone.txt` | Deleted. |\n"
+
+// withoutGone is fullInventory without the hook row of gone.txt, so the check
+// fails with gone.txt unless a case adds a row for it that counts.
+var withoutGone = strings.Replace(fullInventory, goneRow, "", 1)
+
 func TestRun(t *testing.T) {
 	repo := forkRepo(t)
 	budget := filepath.Join(repo, "budget.tsv")
@@ -215,7 +221,6 @@ func TestRun(t *testing.T) {
 		}
 	})
 
-	const goneRow = "| `gone.txt` | Deleted. |\n"
 	const goneTable = "| File | Hook |\n|---|---|\n" + goneRow
 	const noRow = "FAIL upstream files with fork lines and no hook row in inventory.md:\n"
 	const unnamed = "FAIL functions with fork lines not named in their file's hook rows in inventory.md:\n"
@@ -224,12 +229,12 @@ func TestRun(t *testing.T) {
 	}{
 		{
 			name:      "file with no row fails",
-			inventory: strings.Replace(fullInventory, "| `gone.txt` | Deleted. |\n", "", 1),
+			inventory: withoutGone,
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "file named only in prose fails",
-			inventory: strings.Replace(fullInventory, "| `gone.txt` | Deleted. |\n", "", 1) + "\n- Fork files: `gone.txt`.\n",
+			inventory: withoutGone + "\n- Fork files: `gone.txt`.\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
@@ -248,7 +253,7 @@ func TestRun(t *testing.T) {
 		},
 		{
 			name:      "pipe in prose is not a hook row",
-			inventory: strings.Replace(fullInventory, "| `gone.txt` | Deleted. |\n", "", 1) + "\n`gone.txt` | deleted.\n",
+			inventory: withoutGone + "\n`gone.txt` | deleted.\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
@@ -270,12 +275,12 @@ func TestRun(t *testing.T) {
 		},
 		{
 			name:      "table in a backtick fence is not hook rows",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n```md\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n```md\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "table in a tilde fence is not hook rows and the table after it is",
-			inventory: "~~~~\n" + goneTable + "~~~\n~~~~\n\n" + strings.Replace(fullInventory, goneRow, "", 1),
+			inventory: "~~~~\n" + goneTable + "~~~\n~~~~\n\n" + withoutGone,
 			want:      noRow + "  gone.txt\n",
 		},
 		{
@@ -295,157 +300,158 @@ func TestRun(t *testing.T) {
 		},
 		{
 			name:      "table in a fence nested in a list is not hook rows",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n- a\n  - b\n\n    ```\n    " + strings.ReplaceAll(goneTable, "\n", "\n    ") + "```\n",
+			inventory: withoutGone + "\n- a\n  - b\n\n    ```\n    " + strings.ReplaceAll(goneTable, "\n", "\n    ") + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "fence line indented four more than its opening does not close it",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n```\n    ```\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n```\n    ```\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "fence line indented four does not close a fence indented 1",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n ```\n    ```\n " + strings.ReplaceAll(goneTable, "\n", "\n ") + "```\n",
+			inventory: withoutGone + "\n ```\n    ```\n " + strings.ReplaceAll(goneTable, "\n", "\n ") + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "fence line indented four does not close a fence indented 2",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n  ```\n    ```\n  " + strings.ReplaceAll(goneTable, "\n", "\n  ") + "```\n",
+			inventory: withoutGone + "\n  ```\n    ```\n  " + strings.ReplaceAll(goneTable, "\n", "\n  ") + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "fence line indented four does not close a fence indented 3",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n   ```\n    ```\n   " + strings.ReplaceAll(goneTable, "\n", "\n   ") + "```\n",
+			inventory: withoutGone + "\n   ```\n    ```\n   " + strings.ReplaceAll(goneTable, "\n", "\n   ") + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "fence line at column 0 closes a top-level fence indented 2",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n  ```\n  x\n```\n\n" + goneTable,
+			inventory: withoutGone + "\n  ```\n  x\n```\n\n" + goneTable,
 		},
 		{
 			name:      "line less indented than a list item ends the item's fence",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n- a\n  ```\n  x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\n- a\n  ```\n  x\nb\n\n" + goneTable,
 		},
 		{
 			name: "fence line at column 0 ends a list item's fence and opens a new one",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n- a\n  ```\n  x\n```\n```\n\n- b\n  ```\n  " +
+			inventory: withoutGone + "\n- a\n  ```\n  x\n```\n```\n\n- b\n  ```\n  " +
 				strings.ReplaceAll(goneTable, "\n", "\n  ") + "```\n",
 			want: noRow + "  gone.txt\n",
 		},
 		{
 			name:      "table in a fence indented 2 after the thematic break * * * is not hook rows",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n* * *\n\n  ```\n" + goneTable + "  ```\n",
+			inventory: withoutGone + "\n* * *\n\n  ```\n" + goneTable + "  ```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "table in a fence indented 3 after the thematic break - - - is not hook rows",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n- - -\n\n   ```\n" + goneTable + "   ```\n",
+			inventory: withoutGone + "\n- - -\n\n   ```\n" + goneTable + "   ```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "table in a fence indented 1 after the thematic break *** is not hook rows",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n***\n\n ```\n" + goneTable + " ```\n",
+			inventory: withoutGone + "\n***\n\n ```\n" + goneTable + " ```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "table in a fence indented 2 after the thematic break ___ is not hook rows",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n___\n\n  ```\n" + goneTable + "  ```\n",
+			inventory: withoutGone + "\n___\n\n  ```\n" + goneTable + "  ```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "2. after an HTML comment starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n<!-- Note -->" + "\n2. a\n   ```\n   x\nb\n\n```\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n<!-- Note -->" + "\n2. a\n   ```\n   x\nb\n\n```\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "2. after a block quote heading starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n> # Note" + "\n2. a\n   ```\n   x\nb\n\n```\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n> # Note" + "\n2. a\n   ```\n   x\nb\n\n```\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "2. after a multi-line HTML comment starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n<!--\nNote\n-->" + "\n2. a\n   ```\n   x\nb\n\n```\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n<!--\nNote\n-->" + "\n2. a\n   ```\n   x\nb\n\n```\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "2. after a lazy continuation line starts the next item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n1. a\nlazy\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n1. a\nlazy\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "2. after two lazy continuation lines starts the next item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n1. a\nlazy\nmore\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n1. a\nlazy\nmore\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "2. after a block quote starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n> note\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n> note\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "2. after a one-line HTML comment starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n<!-- note -->\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n<!-- note -->\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "a lone - after a block quote starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n> note\n-\n" + "  ```\n  y\n```\n\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n> note\n-\n" + "  ```\n  y\n```\n\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "2. after a lazy line of a block quote starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n> note\ncontinued\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n> note\ncontinued\n2. x\n" + "   ```\n   y\n```\n\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "a lone - after a lazy line of a block quote starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n> note\ncontinued\n-\n" + "  ```\n  y\n```\n\n" + goneTable + "```\n",
+			inventory: withoutGone + "\n> note\ncontinued\n-\n" + "  ```\n  y\n```\n\n" + goneTable + "```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "1. interrupts paragraph text",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\ntext\n1. a\n   ```\n   x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\ntext\n1. a\n   ```\n   x\nb\n\n" + goneTable,
 		},
 		{
 			name:      "- with text interrupts paragraph text",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\ntext\n- a\n  ```\n  x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\ntext\n- a\n  ```\n  x\nb\n\n" + goneTable,
 		},
 		{
 			name:      "2. after a setext heading = starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\nHeading\n=\n2. a\n   ```\n   x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\nHeading\n=\n2. a\n   ```\n   x\nb\n\n" + goneTable,
 		},
 		{
 			name:      "2. after an ATX heading starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n## Heading\n2. a\n   ```\n   x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\n## Heading\n2. a\n   ```\n   x\nb\n\n" + goneTable,
 		},
 		{
 			name:      "2. after a table row starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "2. a\n   ```\n   x\nb\n\n" + goneTable,
+			inventory: withoutGone + "2. a\n   ```\n   x\nb\n\n" + goneTable,
 		},
 		{
 			name:      "2. after indented code starts a list item",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n    code\n2. a\n   ```\n   x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\n    code\n2. a\n   ```\n   x\nb\n\n" + goneTable,
 		},
 		{
 			name:      "1) starts a list item with content at column 3",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n1) a\n   ```\n   x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\n1) a\n   ```\n   x\nb\n\n" + goneTable,
 		},
 		{
-			name:      "fence line indented 3 ends the fence of a 10. item and opens a new one",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n10. a\n    ```\n    x\n   ```\n" + goneTable + "```\n",
+			name:      "fence two deeper than a 10. item's content holds lines at that content",
+			inventory: withoutGone + "\n10. a\n      ```\n    " + strings.ReplaceAll(goneTable, "\n", "\n    ") + "  ```\n",
 			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "five spaces after a marker put the content one space after it",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n-     a\n  ```\n  x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\n-     a\n  ```\n  x\nb\n\n" + goneTable,
 		},
 		{
 			name:      "marker at the end of a line puts the content one space after it",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n-\n  ```\n  x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\n-\n ```\n x\nb\n\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
 		},
 		{
 			name:      "fence opened four past the top level ends at a less-indented line",
-			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n    ```\n    x\nb\n\n" + goneTable,
+			inventory: withoutGone + "\n    ```\n    x\nb\n\n" + goneTable,
 		},
 		{
 			name:      "fence line deeper than its opening but at most three spaces closes it",
