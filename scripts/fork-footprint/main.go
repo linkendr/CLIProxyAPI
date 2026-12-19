@@ -30,14 +30,16 @@
 // included) is indented code on GitHub; this tool reads it as a fence whose
 // content starts at that line's indent, so the first non-blank line indented
 // less than that ends it. Every list marker that is not a thematic break
-// starts an item here, and two limits follow. A paragraph line that GitHub
-// reads as a lazy continuation of a list item ends the item here. GitHub
-// starts no item at a lone marker that a blank line follows, at a - that
-// underlines a heading, or at a number other than 1 directly after paragraph
-// text; this tool does, so a fence opened in that item and a table fenced
-// after it can count here while GitHub shows them as code. Matching each
-// CommonMark block start would be a Markdown parser of its own: each attempt
-// to add these rules made a new input count a fenced table. A function key
+// starts an item here, so it differs from GitHub in four cases. A paragraph
+// line that GitHub reads as a lazy continuation of a list item ends the item
+// here. At a lone marker that a blank line follows, GitHub starts an empty item
+// and ends it at the blank line; this tool keeps the item open across the blank
+// line. GitHub starts no item at a - that underlines a heading or at a number
+// other than 1 directly after paragraph text; this tool does. In the last three
+// cases a fence opened in that item and a table fenced after it can count here
+// while GitHub shows them as code. Matching each CommonMark block start would
+// be a Markdown parser of its own: each attempt to add these rules made a new
+// input count a fenced table. A function key
 // path:Recv.Func is named by Recv.Func or by Func. The inventory check reads
 // HEAD's counts, which are at most the budget's at a head within budget.
 // -write rewrites the budget from HEAD's counts. Run it in the repository with
