@@ -333,6 +333,26 @@ func TestRun(t *testing.T) {
 			want: noRow + "  gone.txt\n",
 		},
 		{
+			name:      "table in a fence indented 2 after the thematic break * * * is not hook rows",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n* * *\n\n  ```\n" + goneTable + "  ```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "table in a fence indented 3 after the thematic break - - - is not hook rows",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n- - -\n\n   ```\n" + goneTable + "   ```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "table in a fence indented 1 after the thematic break *** is not hook rows",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n***\n\n ```\n" + goneTable + " ```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "table in a fence indented 2 after the thematic break ___ is not hook rows",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n___\n\n  ```\n" + goneTable + "  ```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
 			name:      "fence line deeper than its opening but at most three spaces closes it",
 			inventory: "\n ```\n   ```\n" + fullInventory,
 		},
