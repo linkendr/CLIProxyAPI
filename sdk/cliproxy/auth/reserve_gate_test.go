@@ -854,10 +854,6 @@ func TestReserveGateOnSchedulerFastPathWithoutCreditKey(t *testing.T) {
 	}
 }
 
-// A pinned request accounts against the same eligible pool an unpinned request sees,
-// so a login the reserve gate blocks must not enter the weighted accounting pool. With
-// the shared reserve the gate blocks a Max login only while every Max login is held, so
-// the pinned credential that still serves is one of another provider on a mixed route.
 // The gate takes the withheld credit key and the gated Max logins out of the affinity
 // pool as well as the selection pool, at the pick and again at its session-restore
 // refresh: the session-affinity selector reads that pool for the logins of its bound
@@ -893,6 +889,10 @@ func TestReserveGateKeepsWithheldAndGatedOutOfAffinityPool(t *testing.T) {
 	}
 }
 
+// A pinned request accounts against the same eligible pool an unpinned request sees,
+// so a login the reserve gate blocks must not enter the weighted accounting pool. With
+// the shared reserve the gate blocks a Max login only while every Max login is held, so
+// the pinned credential that still serves is one of another provider on a mixed route.
 func TestReserveGateExcludesHeldPeerFromPinnedAccounting(t *testing.T) {
 	weighted := &WeightedRoundRobinSelector{}
 	rig := newReserveRig(t, weighted, true, reserveGateOn(nil))
