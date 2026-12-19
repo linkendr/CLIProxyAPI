@@ -29,19 +29,23 @@
 // opening line indented four or more past its item's content (the top level
 // included) is indented code on GitHub; this tool reads it as a fence whose
 // content starts at that line's indent, so the first non-blank line indented
-// less than that ends it. Every list marker that is not a thematic break
-// starts an item here, so it differs from GitHub in four cases. A paragraph
-// line that GitHub reads as a lazy continuation of a list item ends the item
-// here. At a lone marker that a blank line follows, GitHub starts an empty item
-// and ends it at the blank line; this tool keeps the item open across the blank
-// line. GitHub starts no item at a - that underlines a heading or at a number
-// other than 1 directly after paragraph text; this tool does. In the last three
-// cases a fence opened in that item and a table fenced after it can count here
-// while GitHub shows them as code. Matching each CommonMark block start would
-// be a Markdown parser of its own: each attempt to add these rules made a new
-// input count a fenced table. A function key
-// path:Recv.Func is named by Recv.Func or by Func. The inventory check reads
-// HEAD's counts, which are at most the budget's at a head within budget.
+// less than that ends it. Every list marker that is not a thematic break starts
+// an item here, and this tool does not follow every CommonMark block start, so
+// it differs from GitHub in more forms than the known ones that follow. A
+// paragraph line that GitHub reads as a lazy continuation of a list item ends
+// the item here. At a lone marker that a blank line follows, GitHub starts an
+// empty item and ends it at the blank line; this tool keeps the item open
+// across the blank line. GitHub starts no item at a - that underlines a
+// heading, at a number other than 1 that would start a new list directly after
+// paragraph text, at an empty marker directly after paragraph text or at a
+// marker inside an HTML block; this tool does. In each form but the first a
+// fence opened in that item and a table fenced after it can count here while
+// GitHub shows them as code, so do not write the inventory in these forms.
+// Matching each CommonMark block start would be a Markdown parser of its own:
+// each attempt to add these rules made a new input count a fenced table. A
+// function key path:Recv.Func is named by Recv.Func or by Func. The inventory
+// check reads HEAD's counts, which are at most the budget's at a head within
+// budget.
 // -write rewrites the budget from HEAD's counts. Run it in the repository with
 // `go run ./scripts/fork-footprint [-write]`. Exit codes: 0 within budget or
 // after -write, 1 a check failed, 2 an error (flag, git, parse, missing file,
