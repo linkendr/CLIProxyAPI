@@ -30,17 +30,21 @@
 // included) is indented code on GitHub; this tool reads it as a fence whose
 // content starts at that line's indent, so the first non-blank line indented
 // less than that ends it (GitHub ends indented code at a line indented less
-// than four past the content). A list marker starts an item where CommonMark's
-// does: not on a thematic break, an item with nothing after its marker ends if
-// a blank line follows, and a line that would continue paragraph text starts
-// an item only with a bullet or the number 1 and text after it, so a lone -
-// under paragraph text underlines a heading and 2. continues the paragraph. A
-// paragraph line that GitHub reads as a lazy continuation of a list item ends
-// the item here and is paragraph text at its own indent. A function key
-// path:Recv.Func is named by Recv.Func or by Func. The inventory check
-// reads HEAD's counts, which are at most the budget's at a head within
-// budget. -write rewrites the budget from HEAD's counts. Run it in the
-// repository with
+// than four past the content). A list marker starts an item by these CommonMark
+// rules only: not on a thematic break; an item with nothing after its marker
+// ends if a blank line follows; and a line that would continue paragraph text
+// in the same item starts an item only with a bullet or the number 1 and text
+// after it, so a lone - there underlines a heading and 2. continues the
+// paragraph. A heading, a thematic break, a table row, indented code, a fence,
+// a block quote line and a line of an HTML block (started and ended as GitHub
+// does) are not paragraph text. A line indented less than the item that holds
+// the paragraph text on the line before, and that starts no block, is a lazy
+// continuation of that paragraph: as on GitHub, the item stays open. Inside an
+// HTML block, this tool still reads list markers and fences; GitHub does not. A
+// function key path:Recv.Func is named by Recv.Func or by Func.
+// The inventory check reads HEAD's counts, which are at most the budget's at
+// a head within budget. -write rewrites the budget from HEAD's counts. Run it
+// in the repository with
 // `go run ./scripts/fork-footprint [-write]`. Exit codes: 0 within budget or
 // after -write, 1 a check failed, 2 an error (flag, git, parse, missing file,
 // an -upstream ref the clone does not have);
@@ -475,8 +479,10 @@ func hookRows(inventory string) map[string]map[string]bool {
 	var openFence fence
 	// para is the number of list items around the paragraph text of the line
 	// before, or -1 when that line held none. emptyItem is set when the line
-	// before started a list item with nothing after its marker.
+	// before started a list item with nothing after its marker. html is the
+	// HTML block that the line before left open.
 	para, emptyItem := -1, false
+	var html htmlBlock
 	for i, line := range lines {
 		rest := strings.TrimLeft(line, " ")
 		indent := len(line) - len(rest)
@@ -493,9 +499,13 @@ func hookRows(inventory string) map[string]map[string]bool {
 			if emptyItem { // as in CommonMark, an item that starts blank ends at a blank line
 				items = items[:len(items)-1]
 			}
+			if len(html.ends) == 0 {
+				html = htmlBlock{}
+			}
 			inBody, para, emptyItem = false, -1, false
 			continue
 		}
+		depth := len(items)
 		for len(items) > 0 && items[len(items)-1] > indent {
 			items = items[:len(items)-1]
 		}
@@ -515,9 +525,25 @@ func hookRows(inventory string) map[string]map[string]bool {
 		cells := tableCells(line)
 		body := inBody && cells != nil
 		inBody = body || (cells != nil && i > 0 && tableCells(lines[i-1]) != nil && isDelimiterRow(cells))
+		// lazy is set when the line before held paragraph text in an item that
+		// this line, indented less, does not reach.
+		lazy := para > open && len(items) == open
 		para = -1
-		if !inBody && paragraphText(blanked, col, continues) {
-			para = len(items)
+		switch {
+		case html.open:
+			html.open = !html.closedBy(line)
+		case inBody:
+		default:
+			if html = htmlStart(blanked, col, continues); html.open {
+				html.open = !html.closedBy(line)
+			} else if lazy && paragraphText(blanked, col, false) {
+				// As on GitHub, a line that starts no block continues that
+				// paragraph, and the items around it stay open.
+				items = items[:depth]
+				para = depth
+			} else if paragraphText(blanked, col, continues) {
+				para = len(items)
+			}
 		}
 		if !body {
 			continue
@@ -632,8 +658,9 @@ func listItems(items []int, line string, inParagraph bool) ([]int, string) {
 // paragraphText reports whether blanked, a non-blank line with its list
 // markers blanked, is paragraph text in the list item whose content starts at
 // col, given whether the line before it was paragraph text there
-// (inParagraph). Indented code, a thematic break, an ATX heading and a setext
-// underline (a line of - or = under paragraph text) are not.
+// (inParagraph). Indented code, a thematic break, an ATX heading, a setext
+// underline (a line of - or = under paragraph text) and a block quote line are
+// not.
 func paragraphText(blanked string, col int, inParagraph bool) bool {
 	t := strings.TrimRight(strings.TrimLeft(blanked, " "), " \t")
 	if t == "" {
@@ -644,7 +671,7 @@ func paragraphText(blanked string, col int, inParagraph bool) bool {
 	}
 	hashes := len(t) - len(strings.TrimLeft(t, "#"))
 	switch {
-	case thematicBreak(t):
+	case thematicBreak(t), t[0] == '>':
 		return false
 	case hashes >= 1 && hashes <= 6 && (hashes == len(t) || t[hashes] == ' ' || t[hashes] == '\t'):
 		return false
@@ -652,6 +679,93 @@ func paragraphText(blanked string, col int, inParagraph bool) bool {
 		return false
 	}
 	return true
+}
+
+// htmlBlock is an HTML block that CommonMark starts at a line: open up to the
+// first line that holds one of ends, or with no ends, up to a blank line. Its
+// lines are not paragraph text.
+type htmlBlock struct {
+	open bool
+	ends []string
+}
+
+// htmlBlockTags are the tag names that start an HTML block at any line
+// (CommonMark's start condition 6, in GitHub's list).
+var htmlBlockTags = map[string]bool{}
+
+func init() {
+	for _, tag := range strings.Fields(`address article aside base basefont blockquote
+		body caption center col colgroup dd details dialog dir div dl dt fieldset
+		figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header
+		hr html iframe legend li link main menu menuitem nav noframes ol optgroup
+		option p param section source summary table tbody td tfoot th thead title
+		tr track ul`) {
+		htmlBlockTags[tag] = true
+	}
+}
+
+// htmlStart returns the HTML block that blanked, a non-blank line with its
+// list markers blanked, starts in the list item whose content starts at col,
+// with open false when it starts none. As in GitHub's Markdown, a comment,
+// <?, <![CDATA[, <! and a letter, a script, pre, style or textarea tag and a
+// block tag such as div start one at any line. A line that is one other tag
+// starts one only where it would not continue paragraph text (inParagraph);
+// this tool reads a line as one tag when it starts with < and a tag name,
+// ends with > and holds no other <.
+func htmlStart(blanked string, col int, inParagraph bool) htmlBlock {
+	t := strings.TrimLeft(blanked, " ")
+	if len(blanked)-len(t)-col > 3 || !strings.HasPrefix(t, "<") {
+		return htmlBlock{}
+	}
+	switch {
+	case strings.HasPrefix(t, "<!--"):
+		return htmlBlock{open: true, ends: []string{"-->"}}
+	case strings.HasPrefix(t, "<?"):
+		return htmlBlock{open: true, ends: []string{"?>"}}
+	case strings.HasPrefix(t, "<![CDATA["):
+		return htmlBlock{open: true, ends: []string{"]]>"}}
+	case len(t) > 2 && t[1] == '!' && asciiLetter(t[2]):
+		return htmlBlock{open: true, ends: []string{">"}}
+	}
+	start := 1
+	if strings.HasPrefix(t, "</") {
+		start = 2
+	}
+	end := start
+	for end < len(t) && (asciiLetter(t[end]) || (end > start && (t[end] == '-' || (t[end] >= '0' && t[end] <= '9')))) {
+		end++
+	}
+	if end == start {
+		return htmlBlock{}
+	}
+	name, after := strings.ToLower(t[start:end]), t[end:]
+	ends := after == "" || after[0] == ' ' || after[0] == '\t' || after[0] == '>'
+	switch {
+	case start == 1 && ends && (name == "script" || name == "pre" || name == "style" || name == "textarea"):
+		return htmlBlock{open: true, ends: []string{"</script>", "</pre>", "</style>", "</textarea>"}}
+	case htmlBlockTags[name] && (ends || strings.HasPrefix(after, "/>")):
+		return htmlBlock{open: true}
+	case !inParagraph && strings.HasSuffix(strings.TrimRight(t, " \t"), ">") && strings.Count(t, "<") == 1:
+		return htmlBlock{open: true}
+	}
+	return htmlBlock{}
+}
+
+// closedBy reports whether line ends the HTML block: it holds one of b.ends,
+// in any letter case.
+func (b htmlBlock) closedBy(line string) bool {
+	line = strings.ToLower(line)
+	for _, end := range b.ends {
+		if strings.Contains(line, end) {
+			return true
+		}
+	}
+	return false
+}
+
+// asciiLetter reports whether c is an ASCII letter.
+func asciiLetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 // thematicBreak reports whether s is a thematic break: three or more of one
