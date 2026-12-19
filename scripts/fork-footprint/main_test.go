@@ -293,6 +293,58 @@ func TestRun(t *testing.T) {
 			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`println` in `Keep` and `T.M`.", 1),
 			want:      unnamed + "  p.go:Keep\n  p.go:T.M\n",
 		},
+		{
+			name:      "table in a fence nested in a list is not hook rows",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n- a\n  - b\n\n    ```\n    " + strings.ReplaceAll(goneTable, "\n", "\n    ") + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "fence line indented four more than its opening does not close it",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n```\n    ```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "space before the colon names the list",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`Keep`, `T.M` : fork lines.", 1),
+		},
+		{
+			name:      "bold holder names nothing",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`T.M`: x. **`Keep`**: y.", 1),
+			want:      unnamed + "  p.go:Keep\n",
+		},
+		{
+			name:      "list joined by or names only the last span",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`Keep` or `T.M`: fork lines.", 1),
+			want:      unnamed + "  p.go:Keep\n",
+		},
+		{
+			name:      "list joined by a slash names only the last span",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`Keep`/`T.M`: fork lines.", 1),
+			want:      unnamed + "  p.go:Keep\n",
+		},
+		{
+			name:      "holder with a parenthesis names nothing",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`T.M`: x. `Keep` (`p.go`): y.", 1),
+			want:      unnamed + "  p.go:Keep\n",
+		},
+		{
+			name:      "list after a colon in the same sentence is not a name",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`T.M`: `Keep` and `x`: y.", 1),
+			want:      unnamed + "  p.go:Keep\n",
+		},
+		{
+			name:      "list after the colon's sentence ends is a name",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`T.M`: calls `x`. `Keep`: y.", 1),
+		},
+		{
+			name:      "escaped backtick does not open a code span",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`T.M`: reads a \\` in x. `Keep`: y.", 1),
+		},
+		{
+			name:      "escaped backticks around a holder name nothing",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`T.M`: x. \\`Keep\\`: y.", 1),
+			want:      unnamed + "  p.go:Keep\n",
+		},
 	}
 	for _, tc := range inventoryCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -309,37 +361,30 @@ func TestRun(t *testing.T) {
 		})
 	}
 
-	t.Run("missing upstream ref is an error that says how to add it", func(t *testing.T) {
-		writeFile(t, budget, fullBudget)
-		writeFile(t, inventory, fullInventory)
-		var out, errOut bytes.Buffer
-		code := run(repo, []string{"-budget", "budget.tsv", "-inventory", "inventory.md"}, &out, &errOut)
-		msg := errOut.String()
-		if code != 2 || !strings.Contains(msg, "upstream ref upstream/main does not resolve") ||
-			!strings.Contains(msg, "git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git") ||
-			!strings.Contains(msg, "git fetch upstream main") || !strings.Contains(msg, "-upstream <ref>") {
-			t.Errorf("exit %d, want 2 naming upstream/main and how to add it:\n%s%s", code, out.String(), msg)
-		}
-	})
-
 	gitT(t, repo, "remote", "add", "origin", "https://example.invalid/fork.git")
 	refCases := []struct {
-		ref, hint, wrong string
+		ref, hint, absent string
 	}{
-		{ref: "origin/dev", hint: "Fetch it with `git fetch origin dev`", wrong: "git remote add"},
-		{ref: "upstream/dev", hint: "`git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git` then `git fetch upstream dev`", wrong: "main"},
-		{ref: "nosuch", hint: "Fetch it, or pass -upstream <ref>", wrong: "git "},
+		{ref: "upstream/main", hint: "`git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git` then `git fetch upstream main`, or pass -upstream <ref>", absent: "origin"},
+		{ref: "origin/dev", hint: "Fetch it with `git fetch origin dev`", absent: "git remote add"},
+		{ref: "upstream/dev", hint: "`git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git` then `git fetch upstream dev`", absent: "main"},
+		{ref: "upstream/main~1", hint: "then `git fetch upstream main`,", absent: "fetch upstream main~1"},
+		{ref: "nosuch", hint: "Fetch it, or pass -upstream <ref>", absent: "git "},
 	}
 	for _, tc := range refCases {
 		t.Run("missing ref "+tc.ref+" gets its own hint", func(t *testing.T) {
 			writeFile(t, budget, fullBudget)
 			writeFile(t, inventory, fullInventory)
+			flags := []string{"-budget", "budget.tsv", "-inventory", "inventory.md"}
+			if tc.ref != "upstream/main" { // the default, so its row runs without -upstream
+				flags = append(flags, "-upstream", tc.ref)
+			}
 			var out, errOut bytes.Buffer
-			code := run(repo, []string{"-upstream", tc.ref, "-budget", "budget.tsv", "-inventory", "inventory.md"}, &out, &errOut)
+			code := run(repo, flags, &out, &errOut)
 			msg := errOut.String()
 			if code != 2 || !strings.Contains(msg, "upstream ref "+tc.ref+" does not resolve") ||
-				!strings.Contains(msg, tc.hint) || strings.Contains(msg, tc.wrong) {
-				t.Errorf("exit %d, want 2 with %q and no %q:\n%s%s", code, tc.hint, tc.wrong, out.String(), msg)
+				!strings.Contains(msg, tc.hint) || strings.Contains(msg, tc.absent) {
+				t.Errorf("exit %d, want 2 with %q and no %q:\n%s%s", code, tc.hint, tc.absent, out.String(), msg)
 			}
 		})
 	}
@@ -354,6 +399,14 @@ func TestRun(t *testing.T) {
 			t.Errorf("exit %d, want 2:\n%s%s", code, out.String(), errOut.String())
 		}
 	})
+}
+
+func TestMissingRefKeepsItsMessageWhenGitRemoteFails(t *testing.T) {
+	_, _, err := measure(t.TempDir(), "upstream/main")
+	if err == nil || !strings.Contains(err.Error(), "upstream ref upstream/main does not resolve") ||
+		!strings.Contains(err.Error(), "Fetch it, or pass -upstream <ref>") {
+		t.Errorf("measure outside a repository: %v, want the does-not-resolve message with the plain hint", err)
+	}
 }
 
 // forkRepo builds a repository whose branch upstream holds the base tree of

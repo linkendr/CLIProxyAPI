@@ -13,14 +13,21 @@
 // in that file's rows. A hook row is a body row of a Markdown table outside a
 // fenced code block, with or without outer pipes: the code spans of its first
 // cell are paths, and in its other cells each code span of a list that ends
-// in a colon (`Func`: or `A`, `B` and `C`:) is a name that each of those paths
-// gets. A code span after the colon or in other prose is not a name, so a
-// callee cannot stand for the function that holds the fork lines; the check
-// does not prove that the holder calls the code named after its colon. A
-// function key path:Recv.Func is named by
-// Recv.Func or by Func. The inventory check reads HEAD's counts, which are at most
-// the budget's at a head within budget. -write rewrites the budget from
-// HEAD's counts. Run it in the repository with
+// in a colon (`Func`: or `A`, `B` and `C`:, a space before the colon allowed)
+// is a name that each of those paths gets. The list's items are joined by a
+// comma, "and" or both; other text between two spans ends the list, so
+// `A` or `B`: and `A`/`B`: name only B, and `A` (`f.go`): and **`A`**: name
+// nothing. A code span after a colon, up to the next period in its cell, or in
+// other prose is not a name, so `A`: `B` and `C`: names only A and a callee
+// cannot stand for the function that holds the fork lines; the check does not
+// prove that the holder calls the code named after its colon. A
+// backslash-escaped backtick is text. A fence line may have any indent, so a
+// fence in a nested list item hides its table; a line closes the fence when
+// it is indented at most three spaces more than the opening line. A function
+// key path:Recv.Func is named by Recv.Func or by Func. The inventory check
+// reads HEAD's counts, which are at most the budget's at a head within
+// budget. -write rewrites the budget from HEAD's counts. Run it in the
+// repository with
 // `go run ./scripts/fork-footprint [-write]`. Exit codes: 0 within budget or
 // after -write, 1 a check failed, 2 an error (flag, git, parse, missing file,
 // an -upstream ref the clone does not have);
@@ -194,11 +201,7 @@ func printKeys(out io.Writer, keys []string) {
 // each upstream file, with function spans for .go files.
 func measure(root, upstream string) (string, []fileDiff, error) {
 	if _, err := git(root, "rev-parse", "--verify", "--quiet", upstream+"^{commit}"); err != nil {
-		hint, errHint := missingRefHint(root, upstream)
-		if errHint != nil {
-			return "", nil, errHint
-		}
-		return "", nil, fmt.Errorf("upstream ref %s does not resolve: this clone has no such ref. %s", upstream, hint)
+		return "", nil, fmt.Errorf("upstream ref %s does not resolve: this clone has no such ref. %s", upstream, missingRefHint(root, upstream))
 	}
 	out, err := git(root, "merge-base", "HEAD", upstream)
 	if err != nil {
@@ -245,24 +248,29 @@ func funcSpansAt(root, rev, path string) ([]funcSpan, error) {
 }
 
 // missingRefHint says how to get a ref that does not resolve: fetch its branch
-// from its remote, add the remote first for upstream, or name another ref.
-func missingRefHint(root, ref string) (string, error) {
+// from its remote, add the remote first for upstream, or name another ref. The
+// branch is the ref after its remote, cut at a revision suffix (~, ^, :, @{).
+func missingRefHint(root, ref string) string {
 	const other = "pass -upstream <ref> naming a ref this clone has"
 	remote, branch, ok := strings.Cut(ref, "/")
+	if i := strings.IndexAny(branch, "~^:"); i >= 0 {
+		branch = branch[:i]
+	}
+	branch, _, _ = strings.Cut(branch, "@{")
 	if !ok || remote == "" || branch == "" {
-		return "Fetch it, or " + other, nil
+		return "Fetch it, or " + other
 	}
 	remotes, err := git(root, "remote")
 	if err != nil {
-		return "", err
+		return fmt.Sprintf("Fetch it, or %s (%v)", other, err)
 	}
 	if slices.Contains(strings.Fields(string(remotes)), remote) {
-		return fmt.Sprintf("Fetch it with `git fetch %s %s`, or %s", remote, branch, other), nil
+		return fmt.Sprintf("Fetch it with `git fetch %s %s`, or %s", remote, branch, other)
 	}
 	if remote == "upstream" {
-		return fmt.Sprintf("Add it with `git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git` then `git fetch upstream %s`, or %s", branch, other), nil
+		return fmt.Sprintf("Add it with `git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git` then `git fetch upstream %s`, or %s", branch, other)
 	}
-	return "Fetch it, or " + other, nil
+	return "Fetch it, or " + other
 }
 
 func git(dir string, args ...string) ([]byte, error) {
@@ -450,15 +458,15 @@ func hookRows(inventory string) map[string]map[string]bool {
 	rows := map[string]map[string]bool{}
 	lines := strings.Split(inventory, "\n")
 	inBody := false
-	fence := "" // the opening run of the fenced code block the line is in
+	var openFence fence
 	for i, line := range lines {
-		if fence != "" {
-			if closesFence(line, fence) {
-				fence = ""
+		if openFence.run != "" {
+			if openFence.closedBy(line) {
+				openFence = fence{}
 			}
 			continue
 		}
-		if fence = fenceOpening(line); fence != "" {
+		if openFence = fenceOpening(line); openFence.run != "" {
 			inBody = false
 			continue
 		}
@@ -487,34 +495,38 @@ func hookRows(inventory string) map[string]map[string]bool {
 	return rows
 }
 
-// fenceOpening returns the backtick or tilde run that opens a fenced code
-// block on line, or "" when line opens none.
-func fenceOpening(line string) string {
-	rest, ok := fenceIndent(line)
-	if !ok || len(rest) < 3 || (rest[0] != '`' && rest[0] != '~') {
-		return ""
+// fence is the backtick or tilde run that opened a fenced code block and the
+// indent of its line.
+type fence struct {
+	run    string
+	indent int
+}
+
+// fenceOpening returns the fence that line opens, with an empty run when line
+// opens none. Any indent is allowed, so that a fence nested in a list item is
+// one; this tool does not track list items.
+func fenceOpening(line string) fence {
+	rest := strings.TrimLeft(line, " ")
+	if rest == "" || (rest[0] != '`' && rest[0] != '~') {
+		return fence{}
 	}
 	run := rest[:runLen(rest, 0)]
 	if len(run) < 3 || (run[0] == '`' && strings.Contains(rest[len(run):], "`")) {
-		return ""
+		return fence{}
 	}
-	return run
+	return fence{run: run, indent: len(line) - len(rest)}
 }
 
-// closesFence reports whether line closes the fenced code block that fence opened.
-func closesFence(line, fence string) bool {
-	rest, ok := fenceIndent(line)
-	if !ok || rest == "" || rest[0] != fence[0] {
+// closedBy reports whether line closes the fenced code block: a run of the
+// opening character at least as long, indented at most three spaces more than
+// the opening line, and nothing after it but spaces.
+func (f fence) closedBy(line string) bool {
+	rest := strings.TrimLeft(line, " ")
+	if len(line)-len(rest) > f.indent+3 || rest == "" || rest[0] != f.run[0] {
 		return false
 	}
 	n := runLen(rest, 0)
-	return n >= len(fence) && strings.TrimSpace(rest[n:]) == ""
-}
-
-// fenceIndent drops the up to three spaces a fence line may start with.
-func fenceIndent(line string) (string, bool) {
-	rest := strings.TrimLeft(line, " ")
-	return rest, len(line)-len(rest) <= 3
+	return n >= len(f.run) && strings.TrimSpace(rest[n:]) == ""
 }
 
 // tableCells splits a Markdown table row into its cells, with or without its
@@ -568,13 +580,18 @@ type segment struct {
 }
 
 // inline splits text into code spans and the text between them. As in
-// CommonMark, a code span opens with a run of backticks and closes at the next
-// run of the same length, a run with no match is text, and one space is
-// stripped from each end of content that has a space at both ends.
+// CommonMark, a backslash-escaped backtick outside a code span is text, a code
+// span opens with a run of backticks and closes at the next run of the same
+// length, a run with no match is text, and one space is stripped from each end
+// of content that has a space at both ends.
 func inline(text string) []segment {
 	var segs []segment
 	plain := 0
 	for i := 0; i < len(text); {
+		if text[i] == '\\' {
+			i += 2
+			continue
+		}
 		if text[i] != '`' {
 			i++
 			continue
@@ -635,17 +652,23 @@ func codeSpans(text string) []string {
 }
 
 // holderNames returns the code spans of each list in cell that ends in a
-// colon: `Func`: or `A`, `B` and `C`:. The list's items are joined by a comma,
-// "and" or both.
+// colon, with or without a space before it: `Func`: or `A`, `B` and `C`:. The
+// list's items are joined by a comma, "and" or both; other text ends the list.
+// After a colon, code spans up to the next period are not names.
 func holderNames(cell string) []string {
 	var names, list []string
+	afterColon := false
 	for _, s := range inline(cell) {
-		switch sep := strings.TrimSpace(s.text); {
+		sep := strings.TrimSpace(s.text)
+		switch {
+		case afterColon:
+			afterColon = s.code || !strings.Contains(s.text, ".")
 		case s.code:
 			list = append(list, s.text)
-		case strings.HasPrefix(s.text, ":"):
+		case strings.HasPrefix(sep, ":"):
 			names = append(names, list...)
 			list = nil
+			afterColon = !strings.Contains(sep, ".")
 		case sep != "," && sep != "and" && sep != ", and":
 			list = nil
 		}
