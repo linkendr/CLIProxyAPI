@@ -139,15 +139,15 @@ func TestFuncSpansRejectsBadGo(t *testing.T) {
 const fullBudget = "README.md\t2\ngone.txt\t2\np.go\t12\np.go:Keep\t3\np.go:New\t2\np.go:Old\t2\np.go:T.M\t1\n"
 
 // fullInventory gives each file with fork lines a hook row and names each
-// function with fork lines in its file's rows.
+// function with fork lines before a colon in its file's rows.
 const fullInventory = `# Fork inventory
 
 | Upstream file | Hook |
 |---|---|
 | ` + "`README.md`" + ` | Docs. |
 | ` + "`gone.txt`" + ` | Deleted. |
-| ` + "`p.go`" + ` | ` + "`Keep`, `T.M`" + `. |
-| ` + "`p.go`" + ` | ` + "`New`" + ` replaces ` + "`Old`" + `. |
+| ` + "`p.go`" + ` | ` + "`Keep`, `T.M`" + `: fork lines. |
+| ` + "`p.go`" + ` | ` + "`Old` and `New`: `New` replaces `Old`" + `. |
 `
 
 func TestRun(t *testing.T) {
@@ -215,6 +215,8 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	const goneRow = "| `gone.txt` | Deleted. |\n"
+	const goneTable = "| File | Hook |\n|---|---|\n" + goneRow
 	const noRow = "FAIL upstream files with fork lines and no hook row in inventory.md:\n"
 	const unnamed = "FAIL functions with fork lines not named in their file's hook rows in inventory.md:\n"
 	inventoryCases := []struct {
@@ -232,7 +234,7 @@ func TestRun(t *testing.T) {
 		},
 		{
 			name:      "function not named in its file's rows fails",
-			inventory: strings.Replace(fullInventory, "`Keep`, ", "", 1) + "| `README.md` | `Keep` |\n",
+			inventory: strings.Replace(fullInventory, "`Keep`, ", "", 1) + "| `README.md` | `Keep`: hook. |\n",
 			want:      unnamed + "  p.go:Keep\n",
 		},
 		{
@@ -255,7 +257,7 @@ func TestRun(t *testing.T) {
 		},
 		{
 			name:      "unescaped pipe in a code span ends the cell",
-			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`", "`T.M`. | `x | Keep` |", 1),
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`", "`T.M`: x. | `x | Keep`", 1),
 			want:      unnamed + "  p.go:Keep\n",
 		},
 		{
@@ -264,7 +266,32 @@ func TestRun(t *testing.T) {
 		},
 		{
 			name:      "names reach every path in a two-path cell",
-			inventory: strings.Replace(strings.Replace(fullInventory, "| `p.go` | `Keep`, `T.M`. |\n", "", 1), "| `README.md` | Docs. |", "| `README.md`, `p.go` | `Keep`, `T.M` |", 1),
+			inventory: strings.Replace(strings.Replace(fullInventory, "| `p.go` | `Keep`, `T.M`: fork lines. |\n", "", 1), "| `README.md` | Docs. |", "| `README.md`, `p.go` | `Keep`, `T.M`: hooks. |", 1),
+		},
+		{
+			name:      "table in a backtick fence is not hook rows",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n```md\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "table in a tilde fence is not hook rows and the table after it is",
+			inventory: "~~~~\n" + goneTable + "~~~\n~~~~\n\n" + strings.Replace(fullInventory, goneRow, "", 1),
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name: "double-backtick code spans are paths and names",
+			inventory: strings.Replace(strings.Replace(fullInventory, "`gone.txt`", "``gone.txt``", 1),
+				"`Keep`, `T.M`", "``Keep``, `` `x` ``, ``T.M``", 1),
+		},
+		{
+			name:      "callee after the colon is not a name",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`T.M`: calls `Keep`.", 1),
+			want:      unnamed + "  p.go:Keep\n",
+		},
+		{
+			name:      "name in prose with no colon is not a name",
+			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`println` in `Keep` and `T.M`.", 1),
+			want:      unnamed + "  p.go:Keep\n  p.go:T.M\n",
 		},
 	}
 	for _, tc := range inventoryCases {
@@ -294,6 +321,28 @@ func TestRun(t *testing.T) {
 			t.Errorf("exit %d, want 2 naming upstream/main and how to add it:\n%s%s", code, out.String(), msg)
 		}
 	})
+
+	gitT(t, repo, "remote", "add", "origin", "https://example.invalid/fork.git")
+	refCases := []struct {
+		ref, hint, wrong string
+	}{
+		{ref: "origin/dev", hint: "Fetch it with `git fetch origin dev`", wrong: "git remote add"},
+		{ref: "upstream/dev", hint: "`git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git` then `git fetch upstream dev`", wrong: "main"},
+		{ref: "nosuch", hint: "Fetch it, or pass -upstream <ref>", wrong: "git "},
+	}
+	for _, tc := range refCases {
+		t.Run("missing ref "+tc.ref+" gets its own hint", func(t *testing.T) {
+			writeFile(t, budget, fullBudget)
+			writeFile(t, inventory, fullInventory)
+			var out, errOut bytes.Buffer
+			code := run(repo, []string{"-upstream", tc.ref, "-budget", "budget.tsv", "-inventory", "inventory.md"}, &out, &errOut)
+			msg := errOut.String()
+			if code != 2 || !strings.Contains(msg, "upstream ref "+tc.ref+" does not resolve") ||
+				!strings.Contains(msg, tc.hint) || strings.Contains(msg, tc.wrong) {
+				t.Errorf("exit %d, want 2 with %q and no %q:\n%s%s", code, tc.hint, tc.wrong, out.String(), msg)
+			}
+		})
+	}
 
 	t.Run("missing inventory is an error", func(t *testing.T) {
 		writeFile(t, budget, fullBudget)

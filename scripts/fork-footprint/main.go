@@ -10,10 +10,14 @@
 // docs/fork-footprint.tsv, one key<TAB>count line per key, a missing key
 // counts 0), and when -inventory (default docs/fork-inventory.md) lacks a hook
 // row for a file with fork lines or does not name a function with fork lines
-// in that file's rows. A hook row is a body row of a Markdown table, with or
-// without outer pipes: the backticked tokens of its first cell are paths, and
-// those of its other cells are names
-// that each of those paths gets. A function key path:Recv.Func is named by
+// in that file's rows. A hook row is a body row of a Markdown table outside a
+// fenced code block, with or without outer pipes: the code spans of its first
+// cell are paths, and in its other cells each code span of a list that ends
+// in a colon (`Func`: or `A`, `B` and `C`:) is a name that each of those paths
+// gets. A code span after the colon or in other prose is not a name, so a
+// callee cannot stand for the function that holds the fork lines; the check
+// does not prove that the holder calls the code named after its colon. A
+// function key path:Recv.Func is named by
 // Recv.Func or by Func. The inventory check reads HEAD's counts, which are at most
 // the budget's at a head within budget. -write rewrites the budget from
 // HEAD's counts. Run it in the repository with
@@ -36,6 +40,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -189,7 +194,11 @@ func printKeys(out io.Writer, keys []string) {
 // each upstream file, with function spans for .go files.
 func measure(root, upstream string) (string, []fileDiff, error) {
 	if _, err := git(root, "rev-parse", "--verify", "--quiet", upstream+"^{commit}"); err != nil {
-		return "", nil, fmt.Errorf("upstream ref %s does not resolve: this clone has no such ref. Add it with `git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git` then `git fetch upstream main`, or pass -upstream <ref>", upstream)
+		hint, errHint := missingRefHint(root, upstream)
+		if errHint != nil {
+			return "", nil, errHint
+		}
+		return "", nil, fmt.Errorf("upstream ref %s does not resolve: this clone has no such ref. %s", upstream, hint)
 	}
 	out, err := git(root, "merge-base", "HEAD", upstream)
 	if err != nil {
@@ -233,6 +242,27 @@ func funcSpansAt(root, rev, path string) ([]funcSpan, error) {
 		return nil, fmt.Errorf("parse %s at %.10s: %w", path, rev, err)
 	}
 	return spans, nil
+}
+
+// missingRefHint says how to get a ref that does not resolve: fetch its branch
+// from its remote, add the remote first for upstream, or name another ref.
+func missingRefHint(root, ref string) (string, error) {
+	const other = "pass -upstream <ref> naming a ref this clone has"
+	remote, branch, ok := strings.Cut(ref, "/")
+	if !ok || remote == "" || branch == "" {
+		return "Fetch it, or " + other, nil
+	}
+	remotes, err := git(root, "remote")
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(strings.Fields(string(remotes)), remote) {
+		return fmt.Sprintf("Fetch it with `git fetch %s %s`, or %s", remote, branch, other), nil
+	}
+	if remote == "upstream" {
+		return fmt.Sprintf("Add it with `git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git` then `git fetch upstream %s`, or %s", branch, other), nil
+	}
+	return "Fetch it, or " + other, nil
 }
 
 func git(dir string, args ...string) ([]byte, error) {
@@ -415,12 +445,23 @@ func compare(budget, now counts) (rises, falls []change) {
 // hookRows maps each path named in the first cell of an inventory table's body
 // row to the names in the other cells of all its rows. A table is a header row,
 // a delimiter row (---|---) and the rows after them up to a line with no pipe;
-// the outer pipes of a row are optional.
+// the outer pipes of a row are optional. A fenced code block holds no table.
 func hookRows(inventory string) map[string]map[string]bool {
 	rows := map[string]map[string]bool{}
 	lines := strings.Split(inventory, "\n")
 	inBody := false
+	fence := "" // the opening run of the fenced code block the line is in
 	for i, line := range lines {
+		if fence != "" {
+			if closesFence(line, fence) {
+				fence = ""
+			}
+			continue
+		}
+		if fence = fenceOpening(line); fence != "" {
+			inBody = false
+			continue
+		}
 		cells := tableCells(line)
 		switch {
 		case cells == nil:
@@ -432,9 +473,9 @@ func hookRows(inventory string) map[string]map[string]bool {
 		}
 		var names []string
 		for _, cell := range cells[1:] {
-			names = append(names, backticked(cell)...)
+			names = append(names, holderNames(cell)...)
 		}
-		for _, path := range backticked(cells[0]) {
+		for _, path := range codeSpans(cells[0]) {
 			if rows[path] == nil {
 				rows[path] = map[string]bool{}
 			}
@@ -444,6 +485,36 @@ func hookRows(inventory string) map[string]map[string]bool {
 		}
 	}
 	return rows
+}
+
+// fenceOpening returns the backtick or tilde run that opens a fenced code
+// block on line, or "" when line opens none.
+func fenceOpening(line string) string {
+	rest, ok := fenceIndent(line)
+	if !ok || len(rest) < 3 || (rest[0] != '`' && rest[0] != '~') {
+		return ""
+	}
+	run := rest[:runLen(rest, 0)]
+	if len(run) < 3 || (run[0] == '`' && strings.Contains(rest[len(run):], "`")) {
+		return ""
+	}
+	return run
+}
+
+// closesFence reports whether line closes the fenced code block that fence opened.
+func closesFence(line, fence string) bool {
+	rest, ok := fenceIndent(line)
+	if !ok || rest == "" || rest[0] != fence[0] {
+		return false
+	}
+	n := runLen(rest, 0)
+	return n >= len(fence) && strings.TrimSpace(rest[n:]) == ""
+}
+
+// fenceIndent drops the up to three spaces a fence line may start with.
+func fenceIndent(line string) (string, bool) {
+	rest := strings.TrimLeft(line, " ")
+	return rest, len(line)-len(rest) <= 3
 }
 
 // tableCells splits a Markdown table row into its cells, with or without its
@@ -490,14 +561,96 @@ func isDelimiterRow(cells []string) bool {
 	return true
 }
 
-// backticked returns the text between each pair of backticks.
-func backticked(text string) []string {
-	parts := strings.Split(text, "`")
-	var tokens []string
-	for i := 1; i < len(parts)-1; i += 2 {
-		tokens = append(tokens, parts[i])
+// segment is a run of a table cell's text: a code span's content or the text between spans.
+type segment struct {
+	text string
+	code bool
+}
+
+// inline splits text into code spans and the text between them. As in
+// CommonMark, a code span opens with a run of backticks and closes at the next
+// run of the same length, a run with no match is text, and one space is
+// stripped from each end of content that has a space at both ends.
+func inline(text string) []segment {
+	var segs []segment
+	plain := 0
+	for i := 0; i < len(text); {
+		if text[i] != '`' {
+			i++
+			continue
+		}
+		open := runLen(text, i)
+		end := -1
+		for j := i + open; j < len(text); {
+			if text[j] != '`' {
+				j++
+				continue
+			}
+			n := runLen(text, j)
+			if n == open {
+				end = j
+				break
+			}
+			j += n
+		}
+		if end < 0 {
+			i += open
+			continue
+		}
+		if plain < i {
+			segs = append(segs, segment{text: text[plain:i]})
+		}
+		content := text[i+open : end]
+		if len(content) > 2 && content[0] == ' ' && content[len(content)-1] == ' ' && strings.Trim(content, " ") != "" {
+			content = content[1 : len(content)-1]
+		}
+		segs = append(segs, segment{text: content, code: true})
+		i = end + open
+		plain = i
 	}
-	return tokens
+	if plain < len(text) {
+		segs = append(segs, segment{text: text[plain:]})
+	}
+	return segs
+}
+
+// runLen is the length of the run of text[i]'s byte that starts at i.
+func runLen(text string, i int) int {
+	n := 1
+	for i+n < len(text) && text[i+n] == text[i] {
+		n++
+	}
+	return n
+}
+
+// codeSpans returns the content of each code span in text.
+func codeSpans(text string) []string {
+	var spans []string
+	for _, s := range inline(text) {
+		if s.code {
+			spans = append(spans, s.text)
+		}
+	}
+	return spans
+}
+
+// holderNames returns the code spans of each list in cell that ends in a
+// colon: `Func`: or `A`, `B` and `C`:. The list's items are joined by a comma,
+// "and" or both.
+func holderNames(cell string) []string {
+	var names, list []string
+	for _, s := range inline(cell) {
+		switch sep := strings.TrimSpace(s.text); {
+		case s.code:
+			list = append(list, s.text)
+		case strings.HasPrefix(s.text, ":"):
+			names = append(names, list...)
+			list = nil
+		case sep != "," && sep != "and" && sep != ", and":
+			list = nil
+		}
+	}
+	return names
 }
 
 // unhooked returns the files with fork lines that have no hook row, and the
