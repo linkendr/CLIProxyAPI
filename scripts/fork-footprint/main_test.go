@@ -353,6 +353,66 @@ func TestRun(t *testing.T) {
 			want:      noRow + "  gone.txt\n",
 		},
 		{
+			name:      "empty list item ends at a blank line",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n-\n\n  ```\n  x\n```\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "- under paragraph text underlines a heading",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\nHeading\n-\n  ```\n  x\n```\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "2. does not interrupt paragraph text",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\ntext\n2. x\n   ```\n   y\n```\n\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "1. interrupts paragraph text",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\ntext\n1. a\n   ```\n   x\nb\n\n" + goneTable,
+		},
+		{
+			name:      "- with text interrupts paragraph text",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\ntext\n- a\n  ```\n  x\nb\n\n" + goneTable,
+		},
+		{
+			name:      "2. after a setext heading = starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\nHeading\n=\n2. a\n   ```\n   x\nb\n\n" + goneTable,
+		},
+		{
+			name:      "2. after an ATX heading starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n## Heading\n2. a\n   ```\n   x\nb\n\n" + goneTable,
+		},
+		{
+			name:      "2. after a table row starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "2. a\n   ```\n   x\nb\n\n" + goneTable,
+		},
+		{
+			name:      "2. after indented code starts a list item",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n    code\n2. a\n   ```\n   x\nb\n\n" + goneTable,
+		},
+		{
+			name:      "1) starts a list item with content at column 3",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n1) a\n   ```\n   x\nb\n\n" + goneTable,
+		},
+		{
+			name:      "fence line indented 3 ends the fence of a 10. item and opens a new one",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n10. a\n    ```\n    x\n   ```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "five spaces after a marker put the content one space after it",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n-     a\n  ```\n  x\nb\n\n" + goneTable,
+		},
+		{
+			name:      "marker at the end of a line puts the content one space after it",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n-\n  ```\n  x\nb\n\n" + goneTable,
+		},
+		{
+			name:      "fence opened four past the top level ends at a less-indented line",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n    ```\n    x\nb\n\n" + goneTable,
+		},
+		{
 			name:      "fence line deeper than its opening but at most three spaces closes it",
 			inventory: "\n ```\n   ```\n" + fullInventory,
 		},
