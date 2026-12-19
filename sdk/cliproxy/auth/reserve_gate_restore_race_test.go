@@ -84,46 +84,70 @@ func TestSessionRestoreRefreshHoldClonesUnderLock(t *testing.T) {
 	}
 }
 
-// The single-provider pick (pickNextLegacy) has the same refresh hold branch. In the
-// usual cases the gate does not reach it on a Claude route: it either removes every
-// candidate at the pick, which refuses before the restore lookup, or blocks nothing, and
-// the refresh asks with the pick's check. This test pins those cases. The race test above
-// runs only the mixed pick; both picks take the refusal's clone in refreshLocked, under
-// m.mu, so the single-provider refresh has the same order.
+// The single-provider pick (pickNextLegacy) has the same refresh hold branch. On a Claude
+// route the gate does not reach it: it either removes every candidate at the pick, which
+// refuses before the restore lookup, or blocks nothing, and the refresh asks with the
+// pick's check. When every Claude login is tried, a selector that never rebinds still
+// gets the empty pool (canInspectUnavailableAffinity), but SessionAffinitySelector.Pick
+// returns that pool's availability error before the restore lookup, which also needs a
+// pool with candidates. So the refresh does not run, and the login the lookup hook would
+// register is never asked. This test pins those cases. The race test above runs only the mixed
+// pick; both picks clone the affinity pool before the refresh's RUnlock.
 func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
+	manualHold := reserveGateOn(func(g *internalconfig.ReserveGateConfig) { g.Hold = true })
 	cases := []struct {
-		name   string
-		gate   internalconfig.ReserveGateConfig
-		held   bool
-		before func(*testing.T, *reserveRig)
+		name     string
+		gate     internalconfig.ReserveGateConfig
+		rebindOn string
+		allTried bool
+		held     bool
+		before   func(*testing.T, *reserveRig)
 	}{
 		{name: "gate leaves the pool", gate: reserveGateOn(nil)},
-		{name: "manual hold", gate: reserveGateOn(func(g *internalconfig.ReserveGateConfig) { g.Hold = true }), held: true},
+		{name: "manual hold", gate: manualHold, held: true},
 		{name: "every Max login held", gate: reserveGateOn(nil), held: true, before: func(t *testing.T, rig *reserveRig) {
 			rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
 			rig.observe(t, rig.b, "7d", 1.00, time.Now().Add(90*time.Minute))
 		}},
+		{name: "manual hold, every login tried, never rebind", gate: manualHold, rebindOn: SessionAffinityRebindOnNever, allTried: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}})
+			sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}, RebindOn: tc.rebindOn})
 			rig := newReserveRig(t, sel, false, tc.gate)
 			if tc.before != nil {
 				tc.before(t, rig)
 			}
 			plugin := &fakeAdvisorAndRestorerPlugin{store: newFakePersistedBindingStore(), restorerEnabled: true}
+			var tried map[string]struct{}
+			if tc.allTried {
+				tried = map[string]struct{}{rig.a: {}, rig.b: {}, rig.credit: {}}
+				plugin.lookupHook = func(context.Context, pluginapi.SessionBindingRestoreLookupRequest) (pluginapi.SessionBindingRestoreLookupResponse, bool, error) {
+					late := rig.a + "-late"
+					if _, err := rig.manager.Register(WithSkipPersist(context.Background()), &Auth{ID: late, Provider: "claude", Status: StatusActive, Attributes: map[string]string{"auth_kind": "oauth"}}); err != nil {
+						t.Error(err)
+					}
+					registerTestAdvisorModel(t, late, "claude", reserveTestClaudeModel)
+					return pluginapi.SessionBindingRestoreLookupResponse{}, false, nil
+				}
+			}
 			rig.manager.SetPluginScheduler(plugin)
-			_, _, err := rig.manager.pickNextLegacy(context.Background(), "claude", reserveTestClaudeModel, newExplicitSessionOpts("single-provider-"+tc.name), nil)
+			_, _, err := rig.manager.pickNextLegacy(context.Background(), "claude", reserveTestClaudeModel, newExplicitSessionOpts("single-provider-"+tc.name), tried)
 			_, _, lookups, _, _, _ := plugin.stats()
-			if !tc.held {
+			switch {
+			case tc.allTried:
+				if !isAuthNotFoundError(err) || lookups != 0 {
+					t.Fatalf("err = %v, restore lookups = %d; want auth_not_found with no lookup", err, lookups)
+				}
+			case !tc.held:
 				if err != nil || lookups != 1 {
 					t.Fatalf("err = %v, restore lookups = %d; want a pick after one lookup", err, lookups)
 				}
-				return
-			}
-			requireReserveHold(t, err)
-			if lookups != 0 {
-				t.Fatalf("restore lookups = %d, want 0: the gate refuses at the pick", lookups)
+			default:
+				requireReserveHold(t, err)
+				if lookups != 0 {
+					t.Fatalf("restore lookups = %d, want 0: the gate refuses at the pick", lookups)
+				}
 			}
 		})
 	}
