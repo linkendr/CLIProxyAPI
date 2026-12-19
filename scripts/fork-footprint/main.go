@@ -23,7 +23,9 @@
 // prove that the holder calls the code named after its colon. A
 // backslash-escaped backtick is text. A fence line may have any indent, so a
 // fence in a nested list item hides its table; a line closes the fence when
-// it is indented at most three spaces more than the opening line. A function
+// it is indented as much as the opening line, or more but at most three
+// spaces, so a fence line indented four spaces stays inside a fence that opens
+// at the top level. A function
 // key path:Recv.Func is named by Recv.Func or by Func. The inventory check
 // reads HEAD's counts, which are at most the budget's at a head within
 // budget. -write rewrites the budget from HEAD's counts. Run it in the
@@ -518,11 +520,18 @@ func fenceOpening(line string) fence {
 }
 
 // closedBy reports whether line closes the fenced code block: a run of the
-// opening character at least as long, indented at most three spaces more than
-// the opening line, and nothing after it but spaces.
+// opening character at least as long, with nothing after it but spaces,
+// indented as much as the opening line or more but at most three spaces. A
+// closing fence may sit at most three spaces deeper than the block that holds
+// it, and that block's indent is at most the opening line's, so a deeper line
+// may still be code. A less indented line may end the list item that holds
+// the fence and then open a new one, so it does not close the fence either.
+// Both keep the fence open, which hides hook rows: the check then reports
+// them.
 func (f fence) closedBy(line string) bool {
 	rest := strings.TrimLeft(line, " ")
-	if len(line)-len(rest) > f.indent+3 || rest == "" || rest[0] != f.run[0] {
+	indent := len(line) - len(rest)
+	if indent < f.indent || (indent > f.indent && indent > 3) || rest == "" || rest[0] != f.run[0] {
 		return false
 	}
 	n := runLen(rest, 0)

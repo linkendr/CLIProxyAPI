@@ -304,6 +304,34 @@ func TestRun(t *testing.T) {
 			want:      noRow + "  gone.txt\n",
 		},
 		{
+			name:      "fence line indented four does not close a fence indented 1",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n ```\n    ```\n " + strings.ReplaceAll(goneTable, "\n", "\n ") + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "fence line indented four does not close a fence indented 2",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n  ```\n    ```\n  " + strings.ReplaceAll(goneTable, "\n", "\n  ") + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "fence line indented four does not close a fence indented 3",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n   ```\n    ```\n   " + strings.ReplaceAll(goneTable, "\n", "\n   ") + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "fence line less indented than its opening does not close it",
+			inventory: strings.Replace(fullInventory, goneRow, "", 1) + "\n  ```\n```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
+			name:      "fence line deeper than its opening but at most three spaces closes it",
+			inventory: "\n ```\n   ```\n" + fullInventory,
+		},
+		{
+			name:      "fence line indented as its opening closes it",
+			inventory: "\n    ```\n    ```\n" + fullInventory,
+		},
+		{
 			name:      "space before the colon names the list",
 			inventory: strings.Replace(fullInventory, "`Keep`, `T.M`: fork lines.", "`Keep`, `T.M` : fork lines.", 1),
 		},
