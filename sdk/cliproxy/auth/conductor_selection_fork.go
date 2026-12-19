@@ -3,14 +3,16 @@ package auth
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
-// Fork-owned selection code. conductor_selection.go is upstream's busiest file; it keeps
-// only short call blocks into this file, so upstream changes there seldom touch fork lines.
+// Fork-owned selection code. conductor_selection.go is upstream's busiest file, so its
+// fork lines are few and short, and upstream changes there seldom touch them: calls into
+// this file, and the session-restore refresh's hold refusal (if errFilter != nil), which
+// sits inside upstream's empty-pool branch because that branch already unlocks, looks up
+// the transient logins and returns (docs/fork-inventory.md).
 //
 // The scheduler fast path in pickNext and pickNextMixedOnce does not know the reserve
 // gate: a request the gate would affect (reserveCheckFor is not nil and blocks a
@@ -42,12 +44,21 @@ func isWeeklyWindowSelector(selector Selector) bool {
 
 // reservePick is the reserve gate's part of one legacy pick (pickNextLegacy,
 // pickNextMixedLegacy): the gate's check for the caller, whether credit keys are
-// withheld from it, and the answer given for each candidate, by auth ID.
+// withheld from it, and the gate's answer for each candidate asked, by auth ID.
 type reservePick struct {
 	check          *reserveCheck
 	creditWithheld bool
-	removed        map[string]bool
+	answers        map[string]reserveAnswer
 }
+
+// reserveAnswer is what the reserve gate does with one candidate of a pick.
+type reserveAnswer int
+
+const (
+	reserveLeaves   reserveAnswer = iota // the caller may use it
+	reserveWithheld                      // a credit key withheld from the caller
+	reserveGated                         // a credential the check blocks
+)
 
 // reservePickLocked is the pick's one call into the reserve gate, after its candidate
 // loop. It removes the credit keys withheld from the caller and the gated credentials
@@ -55,7 +66,7 @@ type reservePick struct {
 // (filterLocked). The pick keeps the returned reservePick for its session-restore
 // refresh. The caller holds m.mu (read).
 func (m *Manager) reservePickLocked(opts cliproxyexecutor.Options, candidates, accounting, affinity *[]*Auth) (*reservePick, error) {
-	pick := &reservePick{check: m.reserveCheckForLocked(opts), removed: make(map[string]bool)}
+	pick := &reservePick{check: m.reserveCheckForLocked(opts), answers: make(map[string]reserveAnswer)}
 	pick.creditWithheld = m.reserveWithholdsCredit(opts.Metadata)
 	*accounting = pick.keep(*accounting)
 	return pick, pick.filterLocked(candidates, affinity)
@@ -71,19 +82,17 @@ func (m *Manager) reservePickLocked(opts cliproxyexecutor.Options, candidates, a
 // (read).
 func (p *reservePick) filterLocked(candidates, affinity *[]*Auth) error {
 	*affinity = p.keep(*affinity)
-	pool := *candidates
-	if slices.ContainsFunc(pool, p.leaves) {
-		*candidates = p.keep(pool)
-		return nil
-	}
-	*candidates = nil
-	var gated []*Auth
-	for _, candidate := range pool {
-		if !p.withholds(candidate) {
+	var left, gated []*Auth
+	for _, candidate := range *candidates {
+		switch p.ask(candidate) {
+		case reserveLeaves:
+			left = append(left, candidate)
+		case reserveGated:
 			gated = append(gated, candidate)
 		}
 	}
-	if len(gated) == 0 {
+	*candidates = left
+	if len(left) > 0 || len(gated) == 0 {
 		return nil
 	}
 	return p.check.holdError(gated)
@@ -93,27 +102,28 @@ func (p *reservePick) filterLocked(candidates, affinity *[]*Auth) error {
 func (p *reservePick) keep(pool []*Auth) []*Auth {
 	kept := pool[:0]
 	for _, candidate := range pool {
-		if p.leaves(candidate) {
+		if p.ask(candidate) == reserveLeaves {
 			kept = append(kept, candidate)
 		}
 	}
 	return kept
 }
 
-// leaves reports whether the gate leaves candidate to the caller: neither a withheld
-// credit key nor a gated credential. reserveCheck.blocks can update the hold book, so
-// it runs once per candidate.
-func (p *reservePick) leaves(candidate *Auth) bool {
-	removed, seen := p.removed[candidate.ID]
-	if !seen {
-		removed = p.withholds(candidate) || p.check.blocks(candidate)
-		p.removed[candidate.ID] = removed
+// ask returns the gate's answer for candidate and records it. reserveCheck.blocks can
+// update the hold book, so the gate answers each candidate once per pick.
+func (p *reservePick) ask(candidate *Auth) reserveAnswer {
+	if answer, asked := p.answers[candidate.ID]; asked {
+		return answer
 	}
-	return !removed
-}
-
-func (p *reservePick) withholds(candidate *Auth) bool {
-	return p.creditWithheld && isClaudeCreditKey(candidate)
+	answer := reserveLeaves
+	switch {
+	case p.creditWithheld && isClaudeCreditKey(candidate):
+		answer = reserveWithheld
+	case p.check.blocks(candidate):
+		answer = reserveGated
+	}
+	p.answers[candidate.ID] = answer
+	return answer
 }
 
 // pickNextMixed selects the credential of one attempt. At a quota dead end, where no Max
