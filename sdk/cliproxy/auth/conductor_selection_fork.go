@@ -9,8 +9,8 @@ import (
 )
 
 // Fork-owned selection code. conductor_selection.go is upstream's busiest file, so it
-// keeps only short hooks into this file; docs/fork-inventory.md (Reserve gate) lists
-// each hook and why it sits where it does.
+// keeps only short hooks into this file; docs/fork-inventory.md lists each hook and why
+// it sits where it does.
 
 // usesPrevalidatedCandidates reports whether the selector receives manager-validated
 // candidates, like the built-in selectors. The weekly-window selectors
