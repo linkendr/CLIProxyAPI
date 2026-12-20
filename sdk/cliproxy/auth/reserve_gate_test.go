@@ -854,10 +854,10 @@ func TestReserveGateOnSchedulerFastPathWithoutCreditKey(t *testing.T) {
 	}
 }
 
-// The gate takes the withheld credit key and the gated Max logins out of the affinity
-// pool as well as the selection pool, at the pick and again at its session-restore
-// refresh: the session-affinity selector reads that pool for the logins of its bound
-// sessions.
+// The gate takes the withheld credit key and the gated Max logins out of the pick's
+// affinity pool as well as its selection pool: the session-affinity selector reads that
+// pool for the logins of its bound sessions. TestSessionRestoreRefreshKeepsThePicksAnswers
+// holds the same at the pick's session-restore refresh.
 func TestReserveGateKeepsWithheldAndGatedOutOfAffinityPool(t *testing.T) {
 	rig := newReserveRig(t, &FillFirstSelector{}, true, reserveGateOn(nil))
 	rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
@@ -871,20 +871,14 @@ func TestReserveGateKeepsWithheldAndGatedOutOfAffinityPool(t *testing.T) {
 		return auths
 	}
 	candidates, accounting, affinity := pool(), pool(), pool()
-	reserve, errPick := rig.manager.reservePickLocked(reserveOpts(reserveTestUserKey, ""), &candidates, &accounting, &affinity)
-	liveCandidates, liveAffinity := pool(), pool()
-	errRefresh := reserve.filterLocked(&liveCandidates, &liveAffinity)
+	_, errPick := rig.manager.reservePickLocked(reserveOpts(reserveTestUserKey, ""), &candidates, &accounting, &affinity)
 	rig.manager.mu.RUnlock()
-	if errPick != nil || errRefresh != nil {
-		t.Fatalf("pick err %v, refresh err %v, want none: codex is left to the caller", errPick, errRefresh)
+	if errPick != nil {
+		t.Fatalf("pick err %v, want none: codex is left to the caller", errPick)
 	}
-	for name, got := range map[string][]*Auth{"pick": affinity, "refresh": liveAffinity} {
-		if len(got) != 1 || got[0].ID != rig.codex {
-			ids := make([]string, 0, len(got))
-			for _, auth := range got {
-				ids = append(ids, auth.ID)
-			}
-			t.Errorf("%s affinity pool = %v, want only %s", name, ids, rig.codex)
+	for name, got := range map[string][]*Auth{"selection": candidates, "affinity": affinity} {
+		if ids := sortedAuthIDs(got); len(ids) != 1 || ids[0] != rig.codex {
+			t.Errorf("pick %s pool = %v, want only %s", name, ids, rig.codex)
 		}
 	}
 }

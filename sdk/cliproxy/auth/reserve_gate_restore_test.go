@@ -7,14 +7,17 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	pluginapi "github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -141,5 +144,142 @@ func TestSessionRestoreRefreshHoldReadsUnderLock(t *testing.T) {
 	}
 	if _, _, lookups, _, _, _ := plugin.stats(); lookups != picks {
 		t.Fatalf("restore lookups = %d, want %d: the refresh did not run on every pick", lookups, picks)
+	}
+}
+
+// refreshProbe is a selector that runs the pick's session-restore refresh
+// (refreshCandidates in conductor_selection.go) once, after between, and keeps the auth
+// IDs and the error it returned. It picks the first candidate it was given.
+type refreshProbe struct {
+	between             func()
+	ran                 bool
+	available, affinity []string
+	err                 error
+}
+
+func (p *refreshProbe) Pick(ctx context.Context, _, _ string, _ cliproxyexecutor.Options, auths []*Auth) (*Auth, error) {
+	live := sessionBindingRestoreLiveEvaluatorFromContext(ctx)
+	if live == nil || live.refreshCandidates == nil {
+		return nil, errors.New("the pick put no session-restore refresh in the selector context")
+	}
+	if p.between != nil {
+		p.between()
+	}
+	available, affinity, _, err := live.refreshCandidates(time.Now())
+	p.ran, p.available, p.affinity, p.err = true, sortedAuthIDs(available), sortedAuthIDs(affinity), err
+	return auths[0], nil
+}
+
+func sortedAuthIDs(auths []*Auth) []string {
+	ids := make([]string, 0, len(auths))
+	for _, auth := range auths {
+		ids = append(ids, auth.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// The session-restore refresh rebuilds the selection and affinity pools from m.auths
+// after the pick. These rows run it through the mixed pick and read what it returns
+// to the selector. The gate keeps the pick's answer for each credential the pick asked,
+// for the whole pick, and asks a credential the pick did not ask with the pick's check.
+func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
+	everyMaxLoginHeld := func(t *testing.T, rig *reserveRig) {
+		rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
+		rig.observe(t, rig.b, "7d", 1.00, time.Now().Add(90*time.Minute))
+	}
+	cases := []struct {
+		name string
+		// before runs before the pick and returns the tried logins; between runs after
+		// the pick, before its refresh.
+		before        func(*testing.T, *reserveRig) map[string]struct{}
+		between       func(*testing.T, *reserveRig)
+		wantAvailable func(*reserveRig) []string
+		wantAffinity  func(*reserveRig) []string
+		wantResult    string
+	}{
+		{
+			// The withheld credit key and the gated Max logins stay out of both pools.
+			name: "every Max login held",
+			before: func(t *testing.T, rig *reserveRig) map[string]struct{} {
+				everyMaxLoginHeld(t, rig)
+				return nil
+			},
+			wantAvailable: func(rig *reserveRig) []string { return []string{rig.codex} },
+			wantAffinity:  func(rig *reserveRig) []string { return []string{rig.codex} },
+			wantResult:    "pick",
+		},
+		{
+			// A Claude API key added after the pick is asked at the refresh and gated; a
+			// Codex login added with it is left to the caller.
+			name: "credentials added after the pick",
+			before: func(t *testing.T, rig *reserveRig) map[string]struct{} {
+				everyMaxLoginHeld(t, rig)
+				return nil
+			},
+			between: func(t *testing.T, rig *reserveRig) {
+				for _, auth := range []*Auth{
+					{ID: rig.a + "-new-key", Provider: "claude", Status: StatusActive, Attributes: map[string]string{"api_key": "new"}},
+					{ID: rig.codex + "-new", Provider: "codex", Status: StatusActive, Attributes: map[string]string{"auth_kind": "oauth"}},
+				} {
+					if _, err := rig.manager.Register(WithSkipPersist(context.Background()), auth); err != nil {
+						t.Fatal(err)
+					}
+					registerTestAdvisorModel(t, auth.ID, auth.Provider, reserveTestClaudeModel)
+				}
+			},
+			wantAvailable: func(rig *reserveRig) []string { return []string{rig.codex, rig.codex + "-new"} },
+			wantAffinity:  func(rig *reserveRig) []string { return []string{rig.codex, rig.codex + "-new"} },
+			wantResult:    "pick",
+		},
+		{
+			// A config reload removes fallback-when from the withheld credit key and the
+			// operator disables the Codex login, both between the pick and its refresh.
+			// The key keeps the pick's answer, withheld: it stays out, and it is not named
+			// in a hold refusal, so the empty pool is auth_not_found. The next pick asks
+			// the reloaded key again.
+			name: "the withheld credit key changes after the pick",
+			before: func(_ *testing.T, rig *reserveRig) map[string]struct{} {
+				return map[string]struct{}{rig.a: {}, rig.b: {}}
+			},
+			between: func(t *testing.T, rig *reserveRig) {
+				credit, _ := rig.manager.GetByID(rig.credit)
+				delete(credit.Attributes, AttributeFallbackWhen)
+				if _, err := rig.manager.Update(WithSkipPersist(context.Background()), credit); err != nil {
+					t.Fatal(err)
+				}
+				rig.disable(t, rig.codex)
+			},
+			wantAvailable: func(*reserveRig) []string { return []string{} },
+			wantAffinity:  func(rig *reserveRig) []string { return []string{rig.a, rig.b} },
+			wantResult:    "auth_not_found",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := &refreshProbe{}
+			rig := newReserveRig(t, probe, true, reserveGateOn(nil))
+			registerTestAdvisorModel(t, rig.codex, "codex", reserveTestClaudeModel)
+			rig.manager.SetPluginScheduler(&fakeAdvisorAndRestorerPlugin{store: newFakePersistedBindingStore(), restorerEnabled: true})
+			tried := tc.before(t, rig)
+			if tc.between != nil {
+				probe.between = func() { tc.between(t, rig) }
+			}
+			if _, _, _, err := rig.manager.pickNextMixedLegacy(context.Background(), []string{"claude", "codex"}, reserveTestClaudeModel, reserveOpts(reserveTestUserKey, ""), tried); err != nil {
+				t.Fatalf("pick err = %v, want a pick before the refresh", err)
+			}
+			if !probe.ran {
+				t.Fatal("the refresh did not run")
+			}
+			if got := pickResult(t, probe.err); got != tc.wantResult {
+				t.Errorf("refresh result = %s (err %v), want %s", got, probe.err, tc.wantResult)
+			}
+			if want := tc.wantAvailable(rig); !slices.Equal(probe.available, want) {
+				t.Errorf("refresh selection pool = %v, want %v", probe.available, want)
+			}
+			if want := tc.wantAffinity(rig); !slices.Equal(probe.affinity, want) {
+				t.Errorf("refresh affinity pool = %v, want %v", probe.affinity, want)
+			}
+		})
 	}
 }

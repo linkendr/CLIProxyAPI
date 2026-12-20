@@ -8,15 +8,9 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
-// Fork-owned selection code. conductor_selection.go is upstream's busiest file, so its
-// fork lines are few and short, and upstream changes there seldom touch them: calls into
-// this file, and the session-restore refresh's hold refusal (if errFilter != nil), which
-// sits inside upstream's empty-pool branch because that branch already unlocks, looks up
-// the transient logins and returns (docs/fork-inventory.md).
-//
-// The scheduler fast path in pickNext and pickNextMixedOnce does not know the reserve
-// gate: a request the gate would affect (reserveCheckFor is not nil and blocks a
-// candidate) takes the legacy path, which filters the candidates with reservePickLocked.
+// Fork-owned selection code. conductor_selection.go is upstream's busiest file, so it
+// keeps only short hooks into this file; docs/fork-inventory.md (Reserve gate) lists
+// each hook and why it sits where it does.
 
 // usesPrevalidatedCandidates reports whether the selector receives manager-validated
 // candidates, like the built-in selectors. The weekly-window selectors
@@ -78,8 +72,10 @@ func (m *Manager) reservePickLocked(opts cliproxyexecutor.Options, candidates, a
 // rebuilds the pools from m.auths after the pick and calls it again: it drops what the
 // pick dropped, so a restore never offers a credit key or a gated credential the pick
 // withheld. A candidate the pick did not ask (one added since, or one the pick's loop
-// passed over as tried) is asked now, with the pick's check. The caller holds m.mu
-// (read).
+// passed over as tried) is asked now, with the pick's check. A candidate the pick asked
+// keeps the pick's answer, also when a config reload changed it since: a credit key the
+// pick withheld is not named in the hold refusal, and the next pick asks again. The
+// caller holds m.mu (read).
 func (p *reservePick) filterLocked(candidates, affinity *[]*Auth) error {
 	*affinity = p.keep(*affinity)
 	var left, gated []*Auth

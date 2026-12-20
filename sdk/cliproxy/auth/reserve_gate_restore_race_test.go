@@ -96,7 +96,9 @@ func TestSessionRestoreRefreshHoldClonesUnderLock(t *testing.T) {
 // refresh's RUnlock.
 func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 	// outcome is what the caller sees: the result (pickResult), the restore lookups, and
-	// whether the selector ran.
+	// whether the session-affinity selector ran. SessionAffinitySelector.Pick records the
+	// canonical session ID; the plain-selector row proves that the pick records none
+	// itself, so a recorded ID means that the selector ran.
 	type outcome struct {
 		result      string
 		lookups     int
@@ -107,10 +109,12 @@ func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 		name     string
 		gate     internalconfig.ReserveGateConfig
 		rebindOn string
+		plain    bool // a FillFirstSelector in place of the session-affinity selector
 		before   func(*testing.T, *reserveRig) (tried map[string]struct{})
 		want     outcome
 	}{
 		{name: "gate leaves the pool", gate: reserveGateOn(nil), want: outcome{result: "pick", lookups: 1, selectorRan: true}},
+		{name: "gate leaves the pool, plain selector", gate: reserveGateOn(nil), plain: true, want: outcome{result: "pick"}},
 		{name: "manual hold", gate: manualHold, want: outcome{result: "hold"}},
 		{name: "every Max login held", gate: reserveGateOn(nil), want: outcome{result: "hold"}, before: func(t *testing.T, rig *reserveRig) map[string]struct{} {
 			rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
@@ -128,7 +132,10 @@ func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}, RebindOn: tc.rebindOn})
+			var sel Selector = &FillFirstSelector{}
+			if !tc.plain {
+				sel = NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}, RebindOn: tc.rebindOn})
+			}
 			rig := newReserveRig(t, sel, false, tc.gate)
 			var tried map[string]struct{}
 			if tc.before != nil {
@@ -141,7 +148,7 @@ func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 			got := outcome{result: pickResult(t, err), selectorRan: opts.Metadata[cliproxyexecutor.CanonicalSessionIDMetadataKey] != nil}
 			_, _, got.lookups, _, _, _ = plugin.stats()
 			if got != tc.want {
-				t.Fatalf("got %+v (err %v), want %+v; selectorRan reads the canonical session ID that SessionAffinitySelector.Pick records, so a change there also changes it", got, err, tc.want)
+				t.Fatalf("got %+v (err %v), want %+v", got, err, tc.want)
 			}
 		})
 	}
