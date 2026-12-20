@@ -441,6 +441,11 @@ func TestRun(t *testing.T) {
 			want:      noRow + "  gone.txt\n",
 		},
 		{
+			name:      "line indented 3 ends the fence of a 10. item and opens a new one",
+			inventory: withoutGone + "\n10. a\n    ```\n    x\n   ```\n" + goneTable + "```\n",
+			want:      noRow + "  gone.txt\n",
+		},
+		{
 			name:      "five spaces after a marker put the content one space after it",
 			inventory: withoutGone + "\n-     a\n  ```\n  x\nb\n\n" + goneTable,
 		},
