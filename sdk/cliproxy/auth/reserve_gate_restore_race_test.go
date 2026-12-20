@@ -105,16 +105,20 @@ func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 		selectorRan bool
 	}
 	manualHold := reserveGateOn(func(g *internalconfig.ReserveGateConfig) { g.Hold = true })
+	affinity := func(rebindOn string) func() Selector {
+		return func() Selector {
+			return NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}, RebindOn: rebindOn})
+		}
+	}
 	cases := []struct {
 		name     string
 		gate     internalconfig.ReserveGateConfig
-		rebindOn string
-		plain    bool // a FillFirstSelector in place of the session-affinity selector
+		selector func() Selector // nil: the session-affinity selector, default rebind
 		before   func(*testing.T, *reserveRig) (tried map[string]struct{})
 		want     outcome
 	}{
 		{name: "gate leaves the pool", gate: reserveGateOn(nil), want: outcome{result: "pick", lookups: 1, selectorRan: true}},
-		{name: "gate leaves the pool, plain selector", gate: reserveGateOn(nil), plain: true, want: outcome{result: "pick"}},
+		{name: "gate leaves the pool, plain selector", gate: reserveGateOn(nil), selector: func() Selector { return &FillFirstSelector{} }, want: outcome{result: "pick"}},
 		{name: "manual hold", gate: manualHold, want: outcome{result: "hold"}},
 		{name: "every Max login held", gate: reserveGateOn(nil), want: outcome{result: "hold"}, before: func(t *testing.T, rig *reserveRig) map[string]struct{} {
 			rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
@@ -126,17 +130,17 @@ func TestSingleProviderGateRefusesBeforeRestore(t *testing.T) {
 		{name: "only a withheld credit key left", gate: reserveGateOn(nil), want: outcome{result: "auth_not_found"}, before: func(_ *testing.T, rig *reserveRig) map[string]struct{} {
 			return map[string]struct{}{rig.a: {}, rig.b: {}}
 		}},
-		{name: "manual hold, every login tried, never rebind", gate: manualHold, rebindOn: SessionAffinityRebindOnNever, want: outcome{result: "auth_not_found", selectorRan: true}, before: func(_ *testing.T, rig *reserveRig) map[string]struct{} {
+		{name: "manual hold, every login tried, never rebind", gate: manualHold, selector: affinity(SessionAffinityRebindOnNever), want: outcome{result: "auth_not_found", selectorRan: true}, before: func(_ *testing.T, rig *reserveRig) map[string]struct{} {
 			return map[string]struct{}{rig.a: {}, rig.b: {}, rig.credit: {}}
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var sel Selector = &FillFirstSelector{}
-			if !tc.plain {
-				sel = NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{TTL: time.Hour, Fallback: &FillFirstSelector{}, RebindOn: tc.rebindOn})
+			selector := tc.selector
+			if selector == nil {
+				selector = affinity("")
 			}
-			rig := newReserveRig(t, sel, false, tc.gate)
+			rig := newReserveRig(t, selector(), false, tc.gate)
 			var tried map[string]struct{}
 			if tc.before != nil {
 				tried = tc.before(t, rig)

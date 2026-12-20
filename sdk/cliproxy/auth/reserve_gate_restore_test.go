@@ -148,10 +148,10 @@ func TestSessionRestoreRefreshHoldReadsUnderLock(t *testing.T) {
 }
 
 // refreshProbe is a selector that runs the pick's session-restore refresh
-// (refreshCandidates in conductor_selection.go) once, after between, and keeps the auth
-// IDs and the error it returned. It picks the first candidate it was given.
+// (refreshCandidates in conductor_selection.go) once and keeps the auth IDs and the
+// error it returned. It picks the first candidate it was given.
 type refreshProbe struct {
-	between             func()
+	between             func() // runs after the pick, before its refresh
 	ran                 bool
 	available, affinity []string
 	err                 error
@@ -161,6 +161,9 @@ func (p *refreshProbe) Pick(ctx context.Context, _, _ string, _ cliproxyexecutor
 	live := sessionBindingRestoreLiveEvaluatorFromContext(ctx)
 	if live == nil || live.refreshCandidates == nil {
 		return nil, errors.New("the pick put no session-restore refresh in the selector context")
+	}
+	if len(auths) == 0 {
+		return nil, errors.New("the pick gave the selector no candidate")
 	}
 	if p.between != nil {
 		p.between()
@@ -180,9 +183,11 @@ func sortedAuthIDs(auths []*Auth) []string {
 }
 
 // The session-restore refresh rebuilds the selection and affinity pools from m.auths
-// after the pick. These rows run it through the mixed pick and read what it returns
-// to the selector. The gate keeps the pick's answer for each credential the pick asked,
-// for the whole pick, and asks a credential the pick did not ask with the pick's check.
+// after the pick. These rows run it through the pick and read what it returns to the
+// selector. The single-provider pick (pickNextLegacy) and the mixed pick
+// (pickNextMixedLegacy) each build their own refresh. The gate keeps the pick's answer
+// for each credential the pick asked, for the whole pick, and asks a credential the pick
+// did not ask with the pick's check.
 func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
 	everyMaxLoginHeld := func(t *testing.T, rig *reserveRig) {
 		rig.observe(t, rig.a, "7d", 0.99, time.Now().Add(72*time.Hour))
@@ -190,6 +195,9 @@ func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
 	}
 	cases := []struct {
 		name string
+		// mixed picks on the Claude and Codex route (pickNextMixedLegacy); false picks
+		// on the Claude route (pickNextLegacy).
+		mixed bool
 		// before runs before the pick and returns the tried logins; between runs after
 		// the pick, before its refresh.
 		before        func(*testing.T, *reserveRig) map[string]struct{}
@@ -197,10 +205,25 @@ func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
 		wantAvailable func(*reserveRig) []string
 		wantAffinity  func(*reserveRig) []string
 		wantResult    string
+		// wantNext, if set, is the credential that a second pick with the same tried
+		// logins selects after the refresh.
+		wantNext func(*reserveRig) string
 	}{
 		{
+			// The gate withholds the credit key from the caller at the pick; the
+			// refresh keeps it out of both pools.
+			name: "Claude route, withheld credit key",
+			before: func(*testing.T, *reserveRig) map[string]struct{} {
+				return nil
+			},
+			wantAvailable: func(rig *reserveRig) []string { return []string{rig.a, rig.b} },
+			wantAffinity:  func(rig *reserveRig) []string { return []string{rig.a, rig.b} },
+			wantResult:    "pick",
+		},
+		{
 			// The withheld credit key and the gated Max logins stay out of both pools.
-			name: "every Max login held",
+			name:  "every Max login held",
+			mixed: true,
 			before: func(t *testing.T, rig *reserveRig) map[string]struct{} {
 				everyMaxLoginHeld(t, rig)
 				return nil
@@ -210,9 +233,11 @@ func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
 			wantResult:    "pick",
 		},
 		{
-			// A Claude API key added after the pick is asked at the refresh and gated; a
-			// Codex login added with it is left to the caller.
-			name: "credentials added after the pick",
+			// A Claude API key and a Codex login are added after the pick, and a config
+			// reload turns the gate off. The refresh asks the key with the pick's check,
+			// which gates it; the Codex login is left to the caller.
+			name:  "credentials added after the pick",
+			mixed: true,
 			before: func(t *testing.T, rig *reserveRig) map[string]struct{} {
 				everyMaxLoginHeld(t, rig)
 				return nil
@@ -227,6 +252,7 @@ func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
 					}
 					registerTestAdvisorModel(t, auth.ID, auth.Provider, reserveTestClaudeModel)
 				}
+				rig.manager.SetConfig(&internalconfig.Config{})
 			},
 			wantAvailable: func(rig *reserveRig) []string { return []string{rig.codex, rig.codex + "-new"} },
 			wantAffinity:  func(rig *reserveRig) []string { return []string{rig.codex, rig.codex + "-new"} },
@@ -237,8 +263,10 @@ func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
 			// operator disables the Codex login, both between the pick and its refresh.
 			// The key keeps the pick's answer, withheld: it stays out, and it is not named
 			// in a hold refusal, so the empty pool is auth_not_found. The next pick asks
-			// the reloaded key again.
-			name: "the withheld credit key changes after the pick",
+			// the reloaded key again: it is a plain API key now, which the gate leaves
+			// while a Max login is not held.
+			name:  "the withheld credit key changes after the pick",
+			mixed: true,
 			before: func(_ *testing.T, rig *reserveRig) map[string]struct{} {
 				return map[string]struct{}{rig.a: {}, rig.b: {}}
 			},
@@ -256,19 +284,31 @@ func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
 			wantAvailable: func(*reserveRig) []string { return []string{} },
 			wantAffinity:  func(rig *reserveRig) []string { return []string{rig.a, rig.b} },
 			wantResult:    "auth_not_found",
+			wantNext:      func(rig *reserveRig) string { return rig.credit },
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := &refreshProbe{}
-			rig := newReserveRig(t, probe, true, reserveGateOn(nil))
-			registerTestAdvisorModel(t, rig.codex, "codex", reserveTestClaudeModel)
+			rig := newReserveRig(t, probe, tc.mixed, reserveGateOn(nil))
+			if tc.mixed {
+				registerTestAdvisorModel(t, rig.codex, "codex", reserveTestClaudeModel)
+			}
 			rig.manager.SetPluginScheduler(&fakeAdvisorAndRestorerPlugin{store: newFakePersistedBindingStore(), restorerEnabled: true})
 			tried := tc.before(t, rig)
+			pick := func() (*Auth, error) {
+				opts := reserveOpts(reserveTestUserKey, "")
+				if tc.mixed {
+					auth, _, _, err := rig.manager.pickNextMixedLegacy(context.Background(), []string{"claude", "codex"}, reserveTestClaudeModel, opts, tried)
+					return auth, err
+				}
+				auth, _, err := rig.manager.pickNextLegacy(context.Background(), "claude", reserveTestClaudeModel, opts, tried)
+				return auth, err
+			}
 			if tc.between != nil {
 				probe.between = func() { tc.between(t, rig) }
 			}
-			if _, _, _, err := rig.manager.pickNextMixedLegacy(context.Background(), []string{"claude", "codex"}, reserveTestClaudeModel, reserveOpts(reserveTestUserKey, ""), tried); err != nil {
+			if _, err := pick(); err != nil {
 				t.Fatalf("pick err = %v, want a pick before the refresh", err)
 			}
 			if !probe.ran {
@@ -282,6 +322,17 @@ func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
 			}
 			if want := tc.wantAffinity(rig); !slices.Equal(probe.affinity, want) {
 				t.Errorf("refresh affinity pool = %v, want %v", probe.affinity, want)
+			}
+			if tc.wantNext == nil {
+				return
+			}
+			probe.between = nil
+			next, err := pick()
+			if err != nil {
+				t.Fatalf("next pick err = %v, want %s", err, tc.wantNext(rig))
+			}
+			if want := tc.wantNext(rig); next.ID != want {
+				t.Fatalf("next pick selected %s, want %s", next.ID, want)
 			}
 		})
 	}
