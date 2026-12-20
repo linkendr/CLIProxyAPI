@@ -243,7 +243,10 @@ func TestSessionRestoreRefreshKeepsThePicksAnswers(t *testing.T) {
 				return map[string]struct{}{rig.a: {}, rig.b: {}}
 			},
 			between: func(t *testing.T, rig *reserveRig) {
-				credit, _ := rig.manager.GetByID(rig.credit)
+				credit, ok := rig.manager.GetByID(rig.credit)
+				if !ok {
+					t.Fatal("missing credit key")
+				}
 				delete(credit.Attributes, AttributeFallbackWhen)
 				if _, err := rig.manager.Update(WithSkipPersist(context.Background()), credit); err != nil {
 					t.Fatal(err)
