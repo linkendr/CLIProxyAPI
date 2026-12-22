@@ -93,15 +93,10 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 		return state
 	}
 
-	switch strings.ToLower(strings.TrimSpace(cfg.Routing.Strategy)) {
-	case "weighted-round-robin", "weightedroundrobin", "wrr":
-		state.strategy = "weighted-round-robin"
-	case "fill-first", "fillfirst", "ff":
-		state.strategy = "fill-first"
-	case "earliest-reset", "earliestreset", "er":
-		state.strategy = coreauth.RoutingStrategyEarliestReset
-	case coreauth.RoutingStrategyPace:
-		state.strategy = coreauth.RoutingStrategyPace
+	if strategy, ok := config.NormalizeRoutingStrategy(cfg.Routing.Strategy); ok {
+		state.strategy = strategy
+	}
+	if state.strategy == coreauth.RoutingStrategyPace {
 		// Part of the state only under pace, so a pace edit rebuilds the pace selector
 		// and leaves the other strategies' rotation alone.
 		state.paceOverride, state.paceSwitchMargin = cfg.Routing.Pace.Settings()

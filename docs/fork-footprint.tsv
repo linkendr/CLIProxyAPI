@@ -9,7 +9,8 @@ internal/api/server_reload.go:Server.UpdateClientsContext	3
 internal/api/server_routes.go	1
 internal/api/server_routes.go:Server.setupRoutes	1
 internal/config/config.go	2
-internal/config/config_types.go	6
+internal/config/config_types.go	8
+internal/config/config_types.go:NormalizeRoutingStrategy	2
 internal/config/config_v8.go	4
 internal/config/config_v8.go:ExpandV8Groups	3
 internal/config/config_v8.go:buildV8Paths	1
@@ -66,7 +67,7 @@ sdk/cliproxy/auth/selector.go:modelCooldownError.Headers	2
 sdk/cliproxy/auth/selector.go:modelCooldownError.SafeResponseHeaders	1
 sdk/cliproxy/service_auth_sync_test.go	18
 sdk/cliproxy/service_auth_sync_test.go:TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch	18
-sdk/cliproxy/service_config.go	15
+sdk/cliproxy/service_config.go	13
 sdk/cliproxy/service_config.go:newRoutingSelectorWithExisting	4
-sdk/cliproxy/service_config.go:normalizedRoutingRuntimeState	7
+sdk/cliproxy/service_config.go:normalizedRoutingRuntimeState	5
 sdk/cliproxy/service_config.go:routingRuntimeState.sameSelectorConfigExceptRebindOnModels	2

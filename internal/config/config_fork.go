@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // ForkConfig holds the fork's top-level settings. Config embeds it inline, so its
 // fields keep their YAML and JSON keys at the top level and read as cfg.<Field>.
 type ForkConfig struct {
@@ -19,6 +21,20 @@ type ForkRoutingConfig struct {
 
 	// ReserveGate keeps part of each Claude account's quota for exempt callers. Hot-reloadable.
 	ReserveGate ReserveGateConfig `yaml:"reserve-gate,omitempty" json:"reserve-gate,omitempty"`
+}
+
+// normalizeForkRoutingStrategy is NormalizeRoutingStrategy for the fork's strategies. The
+// names match coreauth.RoutingStrategyEarliestReset and coreauth.RoutingStrategyPace, which
+// this package cannot import.
+func normalizeForkRoutingStrategy(strategy string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case "earliest-reset", "earliestreset", "er":
+		return "earliest-reset", true
+	case "pace":
+		return "pace", true
+	default:
+		return "", false
+	}
 }
 
 // ForkClaudeKey holds the fork's Claude API key settings, embedded inline in ClaudeKey.

@@ -46,7 +46,8 @@ Two `routing.strategy` values: spend the credential whose weekly window resets f
 
 | Upstream file | Hook |
 |---|---|
-| `sdk/cliproxy/service_config.go` | `routingRuntimeState` pace fields. `sameSelectorConfigExceptRebindOnModels`: their comparison. `normalizedRoutingRuntimeState`, `newRoutingSelectorWithExisting`: the two strategies. |
+| `sdk/cliproxy/service_config.go` | `routingRuntimeState` pace fields. `sameSelectorConfigExceptRebindOnModels`: their comparison. `normalizedRoutingRuntimeState`: the pace settings. `newRoutingSelectorWithExisting`: the two strategies. |
+| `internal/config/config_types.go` | `NormalizeRoutingStrategy`: `normalizeForkRoutingStrategy` as its default case, so the runtime and `-check-config` accept the two strategies. |
 
 ## Quota reads, quota state and limit refusals
 
@@ -108,7 +109,7 @@ Anthropic's "credit balance is too low" 400 becomes a credential-wide 402, so th
 The fork's settings live in fork structs that upstream's types embed inline, so their YAML and JSON keys are unchanged.
 
 - Example keys: `config.fork.example.yaml` (upstream's `config.example.yaml` carries none). `internal/config/config_fork_example_test.go` loads it.
-- Fork files: `internal/config/config_fork.go` (`ForkConfig`, `ForkRoutingConfig`, `ForkClaudeKey`, `validateForkConfig`), `internal/config/config_v8_fork.go` (v8 paths, `fallback-when` group checks), `internal/watcher/diff/config_diff_fork.go` (change lines).
+- Fork files: `internal/config/config_fork.go` (`ForkConfig`, `ForkRoutingConfig`, `ForkClaudeKey`, `normalizeForkRoutingStrategy`, `validateForkConfig`), `internal/config/config_v8_fork.go` (v8 paths, `fallback-when` group checks), `internal/watcher/diff/config_diff_fork.go` (change lines).
 
 | Upstream file | Hook |
 |---|---|
