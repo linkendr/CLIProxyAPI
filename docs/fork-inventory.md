@@ -93,7 +93,7 @@ Upstream 429 rate-limit headers reach the client; `max-client-retry-after-second
 
 ## Credit balance refusal and API credits
 
-Anthropic's "credit balance is too low" 400 becomes a credential-wide 402, so the key cools down and the request rotates. The management API shows a Max login's Console API credit grant.
+Anthropic's "credit balance is too low" 400 and its "reached your specified API usage limits" 400 (the Console spend limit) become a credential-wide 402, so the key cools down and the request rotates. The management API shows a Max login's Console API credit grant.
 
 - Invariants: `docs/api-credits.md`.
 - Fork files: `internal/runtime/executor/claude_executor_credit_balance.go`, `internal/api/handlers/management/api_credits_fork.go`.
