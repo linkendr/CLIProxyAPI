@@ -1,5 +1,5 @@
 .gitignore	4
-AGENTS.md	2
+AGENTS.md	1
 internal/api/handlers/management/api_tools.go	1
 internal/api/handlers/management/api_tools.go:Handler.APICall	1
 internal/api/server.go	1
@@ -32,8 +32,8 @@ sdk/api/handlers/claude/code_handlers.go:ClaudeCodeAPIHandler.WriteErrorResponse
 sdk/api/handlers/claude/code_handlers.go:ClaudeCodeAPIHandler.toClaudeErrorWithResolvedStatus	1
 sdk/api/handlers/handlers_errors.go	1
 sdk/api/handlers/handlers_errors.go:BaseAPIHandler.WriteErrorResponse	1
-sdk/api/handlers/openai/openai_responses_websocket_forward.go	2
-sdk/api/handlers/openai/openai_responses_websocket_forward.go:buildResponsesWebsocketErrorPayload	2
+sdk/api/handlers/openai/openai_responses_websocket_forward.go	3
+sdk/api/handlers/openai/openai_responses_websocket_forward.go:buildResponsesWebsocketErrorPayload	3
 sdk/cliproxy/auth/conductor.go	2
 sdk/cliproxy/auth/conductor_cooldown.go	9
 sdk/cliproxy/auth/conductor_cooldown.go:Manager.ResetQuota	2
