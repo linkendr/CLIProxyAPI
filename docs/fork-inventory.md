@@ -125,3 +125,13 @@ The fork's settings live in fork structs that upstream's types embed inline, so 
 |---|---|
 | `.gitignore` | Python caches of the smoke scripts. |
 | `sdk/cliproxy/service_auth_sync_test.go` | `TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch`: accepts either registration order, because upstream's workers start the two registrations in either order. |
+
+## Upstream repairs taken early
+
+Upstream lines copied unchanged before the merge that brings them, so they count as fork lines until then. After a merge that contains `57ce2a168` and `c3f69e849`, delete this section and run `go run ./scripts/fork-footprint -write`.
+
+| Upstream file | Hook |
+|---|---|
+| `internal/logging/request_logger_format.go` | `writeRequestInfoWithBodyWriter`, `writeResponseSection`, `formatLogContent`, `formatRequestInfo` and `sortedHeaderKeys`: headers in key order, from `57ce2a168`. |
+| `internal/logging/response_section_test.go`, `internal/api/middleware/error_log_finalization_alloc_test.go` | `TestLogHeadersRenderedInDeterministicOrder` and `TestErrorLogStreamingMatchesBufferedFormatAndEdgeCases`: the tests of that order, from `57ce2a168`. |
+| `internal/util/nocopy_invariant_test.go` | The reviewed write in `sdk/cliproxy/session/identity.go`, from `c3f69e849`. |
