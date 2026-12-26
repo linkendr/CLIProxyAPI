@@ -1097,9 +1097,6 @@ type ClaudeKey struct {
 	// APIKey is the authentication key for accessing Claude API services.
 	APIKey string `yaml:"api-key" json:"api-key"`
 
-	// ForkClaudeKey holds the fork's Claude key settings (config_fork.go).
-	ForkClaudeKey `yaml:",inline"`
-
 	// AccountID is an optional logical account identifier propagated to usage records, request events, and host.auth metadata.
 	AccountID string `yaml:"account-id,omitempty" json:"account-id,omitempty"`
 
@@ -1113,6 +1110,9 @@ type ClaudeKey struct {
 
 	// Prefix optionally namespaces models for this credential (e.g., "teamA/claude-sonnet-4").
 	Prefix string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+
+	// ForkClaudeKey holds the fork's Claude key settings (config_fork.go).
+	ForkClaudeKey `yaml:",inline"`
 
 	// BaseURL is the base URL for the Claude API endpoint.
 	// If empty, the default Claude API URL will be used.

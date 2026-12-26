@@ -238,11 +238,11 @@ func (s *ConfigSynthesizer) synthesizeClaudeKeys(ctx *SynthesisContext) []Config
 			attrs["base_url"] = base
 		}
 		credentials.ApplyClaudeAttributes(ck, attrs)
-		applyClaudeKeyForkAttributes(ck, attrs)
 		if hash := diff.ComputeClaudeModelsHash(ck.Models); hash != "" {
 			attrs["models_hash"] = hash
 		}
 		addConfigHeadersToAttrs(ck.Headers, attrs)
+		applyClaudeKeyForkAttributes(ck, attrs)
 		a := &coreauth.Auth{
 			ID:         id,
 			Provider:   "claude",

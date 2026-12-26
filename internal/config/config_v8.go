@@ -142,11 +142,11 @@ func buildV8Paths() []configPath {
 		{"usage-statistics-enabled", "observability.usage.usage-statistics-enabled"},
 		{"redis-usage-queue-retention-seconds", "observability.usage.redis-usage-queue-retention-seconds"}, {"pprof", "observability.pprof"},
 	}
-	prefixes = append(prefixes, forkV8Prefixes...)
 	for _, path := range CredentialConfigPaths() {
 		prefixes = append(prefixes, configPath{path.Legacy, path.Path})
 	}
 	var out []configPath
+	prefixes = append(prefixes, forkV8Prefixes...)
 	var walk func(reflect.Type, string, []int)
 	walk = func(t reflect.Type, path string, indexes []int) {
 		if t.Kind() == reflect.Struct {
@@ -443,11 +443,11 @@ func IsAllowedV8GroupField(provider, field string) bool {
 
 // ExpandV8Groups validates credential groups and merges key overrides.
 func ExpandV8Groups(groups *yaml.Node, provider string) (*yaml.Node, error) {
-	if err := validateForkV8Groups(groups, provider); err != nil {
-		return nil, err
-	}
 	if groups.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("api-keys.%s must be a list", provider)
+	}
+	if err := validateForkV8Groups(groups, provider); err != nil {
+		return nil, err
 	}
 	out := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 	for index, group := range groups.Content {

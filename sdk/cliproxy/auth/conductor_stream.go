@@ -1486,8 +1486,8 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 		}
 
 		syncActiveAuth()
-		streamResult.Headers = m.withMaxPoolHeaders(auth, streamResult.Headers, time.Now())
 		attemptAliasResult := resolveAttemptAliasResult(routing, auth, routeModel, execModel, aliasResult)
+		streamResult.Headers = m.withMaxPoolHeaders(auth, streamResult.Headers, time.Now())
 		handoffCancel := cancelAttempt
 		cancelAttempt = nil
 		handoffAuth := auth.Clone()

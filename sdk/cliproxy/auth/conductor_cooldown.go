@@ -242,8 +242,8 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 	if homeSessionAliasTTL(previousCfg) != homeSessionAliasTTL(cfg) {
 		m.homeSessionAliases.clear()
 	}
-	m.runtimeConfig.Store(cfg)
 	m.applyReserveGateConfig(cfg)
+	m.runtimeConfig.Store(cfg)
 	if skipAntigravityTOSRefreshEnabled(previousCfg) != skipAntigravityTOSRefreshEnabled(cfg) || RefreshPolicyForConfig(previousCfg) != RefreshPolicyForConfig(cfg) {
 		m.rescheduleAntigravityRefreshLoop()
 	}
@@ -1896,13 +1896,13 @@ func (m *Manager) resetQuotaIf(ctx context.Context, authID string, due func(auth
 		}
 	}
 	sort.Strings(models)
-	dropReserveReading := clearReserveObservationsLocked(auth)
 	if len(models) == 0 {
 		models = registeredModels
 	}
 	models = dedupeStrings(models)
 	auth.Generation++
 	auth.UpdatedAt = now
+	dropReserveReading := clearReserveObservationsLocked(auth)
 	snapshot = auth.Clone()
 	if trackCooldownState {
 		cooldownRecordsAfter := m.cooldownStateRecordsForAuthLocked(auth, now)

@@ -1106,7 +1106,7 @@ func buildResponsesWebsocketErrorPayload(errMsg *interfaces.ErrorMessage) ([]byt
 				return nil
 			}
 			headerPath := strings.ReplaceAll(strings.ReplaceAll(key, `\\`, `\\\\`), ".", `\\.`)
-			if errSet := headersDoc.Set(headerPath, capWebsocketRetryAfter(key, value)); errSet != nil {
+			if errSet := headersDoc.Set(headerPath, value); errSet != nil {
 				return errSet
 			}
 			seenHeaders[canonical] = struct{}{}
@@ -1162,6 +1162,9 @@ func buildResponsesWebsocketErrorPayload(errMsg *interfaces.ErrorMessage) ([]byt
 			}
 		}
 		if hasHeaders {
+			if errCap := capWebsocketRetryAfter(headersDoc); errCap != nil {
+				return nil, errCap
+			}
 			if errSet := payloadDoc.SetRawBytes("headers", headersDoc.Bytes()); errSet != nil {
 				return nil, errSet
 			}
