@@ -2,8 +2,6 @@
 AGENTS.md	2
 internal/api/handlers/management/api_tools.go	1
 internal/api/handlers/management/api_tools.go:Handler.APICall	1
-internal/api/middleware/error_log_finalization_alloc_test.go	21
-internal/api/middleware/error_log_finalization_alloc_test.go:TestErrorLogStreamingMatchesBufferedFormatAndEdgeCases	20
 internal/api/server.go	1
 internal/api/server.go:NewServer	1
 internal/api/server_reload.go	4
@@ -18,14 +16,6 @@ internal/config/config_v8.go:ExpandV8Groups	3
 internal/config/config_v8.go:buildV8Paths	1
 internal/config/parse.go	6
 internal/config/parse.go:validateStartupConfig	6
-internal/logging/request_logger_format.go	29
-internal/logging/request_logger_format.go:FileRequestLogger.formatLogContent	4
-internal/logging/request_logger_format.go:FileRequestLogger.formatRequestInfo	4
-internal/logging/request_logger_format.go:sortedHeaderKeys	11
-internal/logging/request_logger_format.go:writeRequestInfoWithBodyWriter	4
-internal/logging/request_logger_format.go:writeResponseSection	4
-internal/logging/response_section_test.go	79
-internal/logging/response_section_test.go:TestLogHeadersRenderedInDeterministicOrder	76
 internal/runtime/executor/claude_executor_execute.go	3
 internal/runtime/executor/claude_executor_execute.go:ClaudeExecutor.Execute	3
 internal/runtime/executor/claude_executor_request.go	4
@@ -33,7 +23,6 @@ internal/runtime/executor/claude_executor_request.go:classifyClaudeUpstreamError
 internal/runtime/executor/claude_executor_stream.go	3
 internal/runtime/executor/claude_executor_stream.go:ClaudeExecutor.ExecuteStream	3
 internal/runtime/executor/openai_compat_executor.go	2
-internal/util/nocopy_invariant_test.go	1
 internal/watcher/diff/config_diff.go	1
 internal/watcher/diff/config_diff.go:BuildConfigChangeDetails	1
 internal/watcher/synthesizer/config.go	1

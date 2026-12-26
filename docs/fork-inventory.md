@@ -4,7 +4,7 @@ This fork (`patched`) carries features on top of upstream `main`. A daily sync m
 
 Two rules keep the merge cheap:
 
-- A feature lives in fork-owned files (most end in `_fork.go` or have a feature name upstream does not use). An upstream file keeps only a short call into them, away from the ends of lists where upstream appends.
+- A feature lives in fork-owned files (most end in `_fork.go` or have a feature name upstream does not use). An upstream file keeps only a short call into them, away from the ends of lists where upstream appends and at least one line away from a line that upstream edits often: git reports a conflict when both sides change adjacent lines.
 - `scripts/fork-footprint` counts the fork's lines in each upstream file and function and fails when a count rises above `docs/fork-footprint.tsv`. It also fails when an upstream file with fork lines has no row in a table on this page, or when a function with fork lines is not named in its file's rows. A table row may have outer pipes or not. The first cell of a row holds the file paths, and the other cells name the functions, as `Func` or `Recv.Func`, in a list that ends in a colon: `Func`: or `A`, `B` and `C`:, with or without a space before the colon. Join the list with commas, "and" or both: other text between two names ends the list, so `` `A` or `B`: `` and `` `A`/`B`: `` name only B, and `` `A` (`f.go`): `` and `` **`A`**: `` name nothing. A code span after a colon, up to the next period, or in other prose is not a name, so `` `A`: `B` and `C`: `` names only A; name the function that holds the fork lines, not the code it calls, and end its sentence before the next list. The check does not prove that the holder calls what follows its colon. A backslash-escaped backtick is text. A path named only in prose, in a "Fork files" list or in a fenced code block does not count; a fence line may have any indent, so a fence in a nested list item counts as one. As on GitHub, a fence belongs to the list item that holds its opening line, or to the top level: a line indented less than that item's content ends the item and the fence, and a fence line at most three spaces deeper than the content closes it. An opening fence line four or more spaces deeper than that content, the top level included, opens no fence on GitHub: for example, it is indented code, paragraph text when a paragraph line comes directly before it, or raw HTML in an HTML block. The check reads it as a fence that the first non-blank line indented less than it ends. The check starts a list item at every list marker that is not a thematic break and does not follow every CommonMark block start, so it differs from GitHub in more forms than these known ones: a line that continues a list item's paragraph without its indent ends the item; a lone marker before a blank line starts an empty item that GitHub ends at the blank line and the check keeps open; and the check starts an item where GitHub starts none, at a `-` that underlines a heading, at a number other than 1 that would start a new list directly after paragraph text, at an empty marker directly after paragraph text and at a marker inside an HTML block. In each of these forms a table that GitHub shows fenced after such an item can count as hook rows; do not write the inventory in these forms. The check also reads a table inside an HTML block, such as rows between `<div>` and `</div>` with no blank line, as hook rows, while GitHub shows that block as raw HTML and no table; do not put the inventory table in an HTML block. Closing them needs a CommonMark block parser, not one more rule per block start. A rise needs a decision in a pull request: lower the count elsewhere, or raise the budget with `go run ./scripts/fork-footprint -write` and say why.
 
 ## Reserve gate
@@ -16,8 +16,8 @@ Keeps the last part of the Claude Max logins' weekly quota for exempt callers. I
 
 | Upstream file | Hook |
 |---|---|
-| `sdk/cliproxy/auth/conductor_selection.go` | `pickNextLegacy`, `pickNextMixedLegacy`: `reservePickLocked` after the candidate loop; in the session-restore refresh, `filterLocked` before upstream's empty-pool branch and its refusal (`if errFilter != nil`) inside that branch, which already unlocks, looks up the transient logins and returns. `pickNext`, `pickNextMixedOnce`: `reserveCheckFor`; the scheduler fast path does not know the gate, so `reserve.blocks` sends a gated request to the legacy path (`pickNextLegacy`, `pickNextMixedLegacy`), which filters it with `reservePickLocked`. `pickNextMixed`: upstream's `pickNextMixed` is renamed `pickNextMixedOnce`, and the fork's `pickNextMixed` wraps it. |
-| `sdk/cliproxy/auth/conductor_cooldown.go` | `markResult`: `recordQuotaResultLocked`, which also cools a Codex login whose main window is full (`quota_codex_full.go`). `setConfigSnapshotLocked`: `applyReserveGateConfig`. `ResetQuota`, `resetQuotaIf`: upstream's `ResetQuota` body is `resetQuotaIf`, which adds the `due` check, `clearReserveObservationsLocked` and the deferred `dropReserveReading`; the fork's `ResetQuota` (`conductor_cooldown_fork.go`) calls it. |
+| `sdk/cliproxy/auth/conductor_selection.go` | `pickNextLegacy`, `pickNextMixedLegacy`: `reservePickLocked` directly after the candidate loop, not beside `canInspectUnavailableAffinity`, a line upstream edits often; in the session-restore refresh, `filterLocked` before upstream's empty-pool branch and its refusal (`if errFilter != nil`) inside that branch, which already unlocks, looks up the transient logins and returns. `pickNext`, `pickNextMixedOnce`: `reserveCheckFor`; the scheduler fast path does not know the gate, so `reserve.blocks` sends a gated request to the legacy path (`pickNextLegacy`, `pickNextMixedLegacy`), which filters it with `reservePickLocked`. `pickNextMixed`: upstream's `pickNextMixed` is renamed `pickNextMixedOnce`, and the fork's `pickNextMixed` wraps it. |
+| `sdk/cliproxy/auth/conductor_cooldown.go` | `markResult`: `recordQuotaResultLocked`, which also cools a Codex login whose main window is full (`quota_codex_full.go`). `setConfigSnapshotLocked`: `applyReserveGateConfig` before `runtimeConfig` is stored, not after it, where upstream edits the refresh condition. `ResetQuota`, `resetQuotaIf`: upstream's `ResetQuota` body is `resetQuotaIf`, which adds the `due` check, `clearReserveObservationsLocked` (just before the clone) and the deferred `dropReserveReading`; the fork's `ResetQuota` (`conductor_cooldown_fork.go`) calls it. |
 | `sdk/cliproxy/auth/conductor_home.go` | `pickHomeDispatchSelection`, `dispatchHomeSelection`: upstream's `pickHomeDispatchSelection` is renamed `dispatchHomeSelection`; the fork's `pickHomeDispatchSelection` gates Home dispatch and calls it. |
 | `sdk/cliproxy/auth/conductor.go` | `Manager` embeds `managerQuota`. |
 | `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: a hold refusal's headers. |
@@ -36,7 +36,7 @@ A Claude API key (credit key) serves a model only while every higher-priority cr
 | Upstream file | Hook |
 |---|---|
 | `sdk/cliproxy/auth/conductor_selection.go` | `availableAuthsForRouteModelForRequest`, `transientlyUnavailableSessionAffinityAuthIDs`: `filterConditionalFallbacks`. `routeAwareSelectionRequired`: `authFallbackWhenModelLimit`. `selectorContextForAvailableAuths`: `usesPrevalidatedCandidates` replaces `isBuiltInSelector`. |
-| `internal/watcher/synthesizer/config.go` | `synthesizeClaudeKeys`: `applyClaudeKeyForkAttributes`. |
+| `internal/watcher/synthesizer/config.go` | `synthesizeClaudeKeys`: `applyClaudeKeyForkAttributes`, after the header attributes. |
 
 ## Weekly selectors (`earliest-reset`, `pace`)
 
@@ -60,7 +60,7 @@ On-demand usage reads of the Max and Codex logins, the quota state file, and the
 |---|---|
 | `sdk/cliproxy/auth/selector.go` | `modelCooldownError` embeds `namedQuotaLimit`. `Error`, `Headers` and `SafeResponseHeaders`: they use it. |
 | `sdk/cliproxy/auth/conductor_refresh.go` | `StartAutoRefresh`: `runQuotaStateTicker`. |
-| `AGENTS.md` | The timeout exception for the usage reads. |
+| `AGENTS.md` | The timeout exception for the usage reads, as its own bullet, so upstream's timeout line stays as upstream has it. |
 
 ## Max pool headers on credit keys
 
@@ -71,7 +71,7 @@ A credit key's response carries the Max logins' rate-limit headers, so a client 
 | Upstream file | Hook |
 |---|---|
 | `sdk/cliproxy/auth/conductor_execution.go` | `executeMixedOnce`: `withMaxPoolHeaders`. |
-| `sdk/cliproxy/auth/conductor_stream.go` | `executeStreamWithModelPoolAndAttemptHook`: `withMaxPoolHeaders`. No function outside this file has both the attempt's auth and the stream headers. |
+| `sdk/cliproxy/auth/conductor_stream.go` | `executeStreamWithModelPoolAndAttemptHook`: `withMaxPoolHeaders`, after `syncActiveAuth`, which can replace the attempt's auth. No function outside this file has both the attempt's auth and the stream headers. |
 
 ## Rate-limit headers and the client Retry-After cap
 
@@ -87,7 +87,7 @@ Upstream 429 rate-limit headers reach the client; `max-client-retry-after-second
 | `internal/api/server_routes.go` | `setupRoutes`: `clientRetryAfterCapMiddleware`. |
 | `sdk/api/handlers/handlers_errors.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`. |
 | `sdk/api/handlers/claude/code_handlers.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`. `claudeErrorDetail`: the error body's `reset_time` and `reset_seconds` fields. `toClaudeErrorWithResolvedStatus`: fills them with `claudeErrorResetFromText`. |
-| `sdk/api/handlers/openai/openai_responses_websocket_forward.go` | `buildResponsesWebsocketErrorPayload`: `capWebsocketRetryAfter`. |
+| `sdk/api/handlers/openai/openai_responses_websocket_forward.go` | `buildResponsesWebsocketErrorPayload`: `capWebsocketRetryAfter`, on the finished headers object, not inside upstream's header loop. |
 | `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: upstream rate-limit headers. |
 | `internal/runtime/executor/openai_compat_executor.go` | `statusErr` embeds `statusErrRateLimit`. |
 | `internal/runtime/executor/claude_executor_request.go` | `classifyClaudeUpstreamErrorWithCooling`: `FilterUpstreamRateLimitHeaders`. |
@@ -114,8 +114,8 @@ The fork's settings live in fork structs that upstream's types embed inline, so 
 | Upstream file | Hook |
 |---|---|
 | `internal/config/config.go` | `Config` embeds `ForkConfig`, after `SDKConfig`. |
-| `internal/config/config_types.go` | `RoutingConfig` embeds `ForkRoutingConfig` after `Strategy`; `ClaudeKey` embeds `ForkClaudeKey` after `APIKey`. |
-| `internal/config/config_v8.go` | `buildV8Paths`: `forkV8Prefixes`, after the list's closing brace. `ExpandV8Groups`: `validateForkV8Groups` at its start. |
+| `internal/config/config_types.go` | `RoutingConfig` embeds `ForkRoutingConfig` after `Strategy`; `ClaudeKey` embeds `ForkClaudeKey` before `BaseURL`. |
+| `internal/config/config_v8.go` | `buildV8Paths`: `forkV8Prefixes`, before `walk` is declared. `ExpandV8Groups`: `validateForkV8Groups` after the list check. |
 | `internal/config/parse.go` | See the reserve gate. |
 | `internal/watcher/diff/config_diff.go` | `BuildConfigChangeDetails`: `appendForkConfigChanges` after its nil check. |
 
@@ -126,12 +126,10 @@ The fork's settings live in fork structs that upstream's types embed inline, so 
 | `.gitignore` | Python caches of the smoke scripts. |
 | `sdk/cliproxy/service_auth_sync_test.go` | `TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch`: accepts either registration order, because upstream's workers start the two registrations in either order. |
 
-## Upstream repairs taken early
+## Hooks that can conflict again
 
-Upstream lines copied unchanged before the merge that brings them, so they count as fork lines until then. After a merge that contains `57ce2a168` and `c3f69e849`, delete this section and run `go run ./scripts/fork-footprint -write`.
+Replayed over the 16 upstream merges from 2026-12-05 to 2026-12-26, the hooks as they stand conflict in 2 merges. These stay where they are, because no line near them was stable when upstream changed the code around them:
 
-| Upstream file | Hook |
-|---|---|
-| `internal/logging/request_logger_format.go` | `writeRequestInfoWithBodyWriter`, `writeResponseSection`, `formatLogContent`, `formatRequestInfo` and `sortedHeaderKeys`: headers in key order, from `57ce2a168`. |
-| `internal/logging/response_section_test.go`, `internal/api/middleware/error_log_finalization_alloc_test.go` | `TestLogHeadersRenderedInDeterministicOrder` and `TestErrorLogStreamingMatchesBufferedFormatAndEdgeCases`: the tests of that order, from `57ce2a168`. |
-| `internal/util/nocopy_invariant_test.go` | The reviewed write in `sdk/cliproxy/session/identity.go`, from `c3f69e849`. |
+- `reservePickLocked` in `conductor_selection.go`: it must run after the candidate loop and before the empty-pool check, and upstream once added a line there (`isAntigravityKeepalive`).
+- `recordQuotaResultLocked` in `markResult`: upstream moved the whole block above it into `applyCredentialResult`.
+- The `statusErrRateLimit` embed and the pace fields of `routingRuntimeState`: a longer field name makes `gofmt` realign every line of the struct.
