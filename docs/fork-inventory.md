@@ -58,6 +58,7 @@ On-demand usage reads of the Max and Codex logins, the quota state file, and the
 
 | Upstream file | Hook |
 |---|---|
+| `sdk/cliproxy/auth/conductor_selection.go` | `ReconcilePoolCooldownTerminalError`: `keepForkRefusal` (`quota_refusal.go`) around upstream's result, so a named limit and a reserve hold survive it. |
 | `sdk/cliproxy/auth/selector.go` | `modelCooldownError` embeds `namedQuotaLimit`. `Error`, `Headers` and `SafeResponseHeaders`: they use it. `Error`: `resetTimeSuffix` ends the message, after upstream's last-error text. |
 | `sdk/cliproxy/auth/conductor_refresh.go` | `StartAutoRefresh`: `runQuotaStateTicker`. |
 

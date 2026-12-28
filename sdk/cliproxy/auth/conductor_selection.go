@@ -3901,7 +3901,7 @@ func (m *Manager) annotatePoolCooldownTerminalErrorWithAttemptedAt(ctx context.C
 // can race ahead of recordExecutionResult) and its own retry hint is compared
 // against sibling recovery deadlines.
 func (m *Manager) ReconcilePoolCooldownTerminalError(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, failedAuthID string, err error) error {
-	return m.reconcilePoolCooldownTerminalErrorAt(ctx, providers, model, opts, failedAuthID, err, time.Now())
+	return keepForkRefusal(err, m.reconcilePoolCooldownTerminalErrorAt(ctx, providers, model, opts, failedAuthID, err, time.Now()))
 }
 
 func (m *Manager) reconcilePoolCooldownTerminalErrorAt(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, failedAuthID string, err error, now time.Time) error {

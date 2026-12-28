@@ -90,3 +90,34 @@ func TestResponsesWebsocketErrorPayloadCapsEveryHeaderSource(t *testing.T) {
 		})
 	}
 }
+
+// An upstream error frame that ends a turn is passed on with the proxy's own Retry-After.
+// That value is capped at each place it is written; the reset in the error body is not.
+func TestResponsesWebsocketTerminalErrorFrameCapsRetryAfter(t *testing.T) {
+	handlers.SetClientRetryAfterCapSeconds(120)
+	t.Cleanup(func() { handlers.SetClientRetryAfterCapSeconds(0) })
+	for name, tc := range map[string]struct{ frame, path string }{
+		"no headers in the frame": {
+			`{"type":"error","status":429,"error":{"code":"usage_limit_reached","resets_in_seconds":180000}}`, "headers.Retry-After",
+		},
+		"headers in the error": {
+			`{"type":"error","status":429,"error":{"code":"usage_limit_reached","resets_in_seconds":180000,"headers":{"retry-after":"180000"}}}`, "error.headers.retry-after",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload, err := normalizeResponsesWebsocketTerminalErrorPayload([]byte(tc.frame), &interfaces.ErrorMessage{
+				StatusCode: http.StatusTooManyRequests,
+				Error:      coreauth.NewModelCooldownError("gpt-5", "codex", 50*time.Hour),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ojson.GetBytesNoCopy(payload, tc.path).String(); got != "120" {
+				t.Errorf("%s = %q, want capped 120; payload=%s", tc.path, got, payload)
+			}
+			if got := ojson.GetBytesNoCopy(payload, "error.resets_in_seconds").Int(); got != 180000 {
+				t.Errorf("error.resets_in_seconds = %d, want 180000", got)
+			}
+		})
+	}
+}

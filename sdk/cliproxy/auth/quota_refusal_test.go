@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -282,5 +284,44 @@ func TestReserveRefusalNamesRealLimitWhenEveryLoginIsLimited(t *testing.T) {
 	_, errExempt := rig.pick(reserveTestExemptKey, "", reserveTestClaudeModel)
 	if errExempt == nil || !strings.Contains(errExempt.Error(), sentence) {
 		t.Fatalf("exempt pick = %v, want the same sentence %q", errExempt, sentence)
+	}
+}
+
+// Upstream reconciles a refusal on an open Responses WebSocket turn with the pool's
+// cooldowns and may send a copy. The copy must still name the limit, and a reserve hold
+// must keep its own headers: a manual hold has no Retry-After.
+func TestReconcilePoolCooldownKeepsForkRefusals(t *testing.T) {
+	reset := time.Now().Add(48 * time.Hour).Truncate(time.Second)
+	for name, tc := range map[string]struct {
+		key    string
+		manual bool
+		held   bool
+	}{
+		"named limit":  {key: reserveTestExemptKey},
+		"reserve hold": {key: reserveTestUserKey, held: true},
+		"manual hold":  {key: reserveTestUserKey, held: true, manual: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newReserveRig(t, &RoundRobinSelector{}, true, reserveGateOn(func(gate *internalconfig.ReserveGateConfig) { gate.Hold = tc.manual }))
+			rig.disable(t, rig.credit)
+			rig.limitAt(t, rig.b, reset)
+			if tc.held {
+				rig.observe(t, rig.a, "7d", 0.97, reset)
+			} else {
+				rig.limitAt(t, rig.a, reset)
+			}
+			_, refusal := rig.pick(tc.key, "", reserveTestClaudeModel)
+			var hold *reserveHoldError
+			if refusal == nil || errors.As(refusal, &hold) != tc.held {
+				t.Fatalf("setup: refusal = %v, want a reserve hold: %v", refusal, tc.held)
+			}
+			got := rig.manager.ReconcilePoolCooldownTerminalError(context.Background(), []string{"claude"}, reserveTestClaudeModel, reserveOpts(tc.key, ""), rig.a, refusal)
+			if got.Error() != refusal.Error() {
+				t.Errorf("message = %s\nwant      %s", got, refusal)
+			}
+			if headers, want := SafeResponseHeaders(got), SafeResponseHeaders(refusal); !reflect.DeepEqual(headers, want) {
+				t.Errorf("headers = %v\nwant      %v", headers, want)
+			}
+		})
 	}
 }

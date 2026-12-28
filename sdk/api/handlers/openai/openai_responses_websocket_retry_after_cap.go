@@ -20,3 +20,15 @@ func capWebsocketRetryAfter(headers *ojson.Doc) error {
 	})
 	return errSet
 }
+
+// capTrustedRetryAfter applies the cap to the Retry-After that replaces the upstream's in
+// an upstream error frame passed on to the client. Other headers stay as they are.
+func capTrustedRetryAfter(headers http.Header) http.Header {
+	retryAfter := headers.Get("Retry-After")
+	if retryAfter == "" {
+		return headers
+	}
+	headers = headers.Clone()
+	headers.Set("Retry-After", handlers.CapClientRetryAfter(retryAfter))
+	return headers
+}

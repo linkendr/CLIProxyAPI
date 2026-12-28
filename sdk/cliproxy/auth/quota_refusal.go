@@ -215,3 +215,21 @@ func (m *Manager) nameQuotaRefusal(err error, model string, now time.Time) error
 	}
 	return err
 }
+
+// keepForkRefusal corrects upstream's reconciled copy of a refusal the proxy itself sent
+// (ReconcilePoolCooldownTerminalError, for an open Responses WebSocket turn). The copy
+// knows only the cooldowns of the pool. A reserve hold is not one: it keeps its own
+// headers, and a manual hold none. A named cooldown keeps its limit and takes the copy's
+// earlier retry time.
+func keepForkRefusal(refusal, reconciled error) error {
+	var hold *reserveHoldError
+	if errors.As(refusal, &hold) && hold != nil {
+		return refusal
+	}
+	var named *modelCooldownError
+	rebuilt, ok := reconciled.(*modelCooldownError)
+	if ok && rebuilt != nil && errors.As(refusal, &named) && named != nil && rebuilt != named {
+		rebuilt.namedQuotaLimit = named.namedQuotaLimit
+	}
+	return reconciled
+}
