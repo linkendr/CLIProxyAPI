@@ -1,5 +1,4 @@
 .gitignore	4
-AGENTS.md	1
 internal/api/handlers/management/api_tools.go	1
 internal/api/handlers/management/api_tools.go:Handler.APICall	1
 internal/api/server.go	1

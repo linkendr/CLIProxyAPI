@@ -60,7 +60,6 @@ On-demand usage reads of the Max and Codex logins, the quota state file, and the
 |---|---|
 | `sdk/cliproxy/auth/selector.go` | `modelCooldownError` embeds `namedQuotaLimit`. `Error`, `Headers` and `SafeResponseHeaders`: they use it. `Error`: `resetTimeSuffix` ends the message, after upstream's last-error text. |
 | `sdk/cliproxy/auth/conductor_refresh.go` | `StartAutoRefresh`: `runQuotaStateTicker`. |
-| `AGENTS.md` | The timeout exception for the usage reads, as its own bullet, so upstream's timeout line stays as upstream has it. |
 
 ## Max pool headers on credit keys
 

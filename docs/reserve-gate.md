@@ -121,7 +121,7 @@ ChatGPT refuses a Codex request while a main window is at 100%. So when a readin
 - Lift: the dead-end usage read lifts it under its usual proof, so an early reset by ChatGPT is seen with no manual step.
 - Not covered: per-model (additional) limits, `limit_reached` without a full window, a websocket rate-limit window above 100% or without its length or reset (the event parser drops it), and a request sent while an earlier response still streams (the cooldown starts when that result is recorded). These keep the old behaviour: the cooldown that follows a refused request.
 
-**Timeout exception.** `AGENTS.md` allows timeouts only during credential acquisition. The usage read (Claude and Codex) is a separate control call made before a refusal or a fallback, not part of an upstream model request, and it must not delay the caller. It therefore carries a 3-second timeout; `AGENTS.md` lists it with the other exceptions.
+**Timeout exception.** `AGENTS.md` allows timeouts only during credential acquisition. The usage read (Claude and Codex) is a separate control call made before a refusal or a fallback, not part of an upstream model request, and it must not delay the caller. It therefore carries a 3-second timeout, `quotaUsageTimeout` in `sdk/cliproxy/auth/quota_usage.go`. This page and the comment there record the exception. `AGENTS.md` does not list it: upstream edits that file, and a fork line there caused a merge conflict on 2026-12-28.
 
 ### Cooldown reset
 

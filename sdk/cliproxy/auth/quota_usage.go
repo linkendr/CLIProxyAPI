@@ -25,6 +25,8 @@ const (
 	quotaUsageBeta = "oauth-2025-04-20"
 	// quotaUsageTimeout bounds one usage read. The read is a control call made before a
 	// refusal or a credit key fallback, not part of an upstream model request.
+	// The fork allows it as an exception to the timeout rule in AGENTS.md: keep it
+	// (docs/reserve-gate.md, "Timeout exception").
 	quotaUsageTimeout = 3 * time.Second
 	// quotaUsageMinInterval is the least time between two usage reads of one login,
 	// whatever their outcome.
