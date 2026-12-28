@@ -87,7 +87,7 @@ Upstream 429 rate-limit headers reach the client; `max-client-retry-after-second
 | `internal/api/server_routes.go` | `setupRoutes`: `clientRetryAfterCapMiddleware`. |
 | `sdk/api/handlers/handlers_errors.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`. |
 | `sdk/api/handlers/claude/code_handlers.go` | `WriteErrorResponse`: `EchoRateLimitHeaders`. `claudeErrorDetail`: the error body's `reset_time` and `reset_seconds` fields. `toClaudeErrorWithResolvedStatus`: fills them with `claudeErrorResetFromText`, and puts the retry hint before the reset time with `InsertBeforeResetTime`. |
-| `sdk/api/handlers/openai/openai_responses_websocket_forward.go` | `buildResponsesWebsocketErrorPayload`: `capWebsocketRetryAfter`, on the finished headers object, not inside upstream's header loop. |
+| `sdk/api/handlers/openai/openai_responses_websocket_forward.go` | `buildResponsesWebsocketErrorPayload`: `capWebsocketRetryAfter`, on the finished headers object, not inside upstream's header loop. `normalizeResponsesWebsocketTerminalErrorPayloadWithSeqShift`: `capTrustedRetryAfter`, on the headers upstream writes into a passed-on error frame. |
 | `sdk/cliproxy/auth/home_concurrency.go` | `SafeResponseHeaders`: upstream rate-limit headers. |
 | `internal/runtime/executor/openai_compat_executor.go` | `statusErr` embeds `statusErrRateLimit`. |
 | `internal/runtime/executor/claude_executor_request.go` | `classifyClaudeUpstreamErrorWithCooling`: `FilterUpstreamRateLimitHeaders`. |

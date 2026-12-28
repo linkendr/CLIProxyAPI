@@ -31,8 +31,9 @@ sdk/api/handlers/claude/code_handlers.go:ClaudeCodeAPIHandler.WriteErrorResponse
 sdk/api/handlers/claude/code_handlers.go:ClaudeCodeAPIHandler.toClaudeErrorWithResolvedStatus	3
 sdk/api/handlers/handlers_errors.go	1
 sdk/api/handlers/handlers_errors.go:BaseAPIHandler.WriteErrorResponse	1
-sdk/api/handlers/openai/openai_responses_websocket_forward.go	3
+sdk/api/handlers/openai/openai_responses_websocket_forward.go	4
 sdk/api/handlers/openai/openai_responses_websocket_forward.go:buildResponsesWebsocketErrorPayload	3
+sdk/api/handlers/openai/openai_responses_websocket_forward.go:normalizeResponsesWebsocketTerminalErrorPayloadWithSeqShift	1
 sdk/cliproxy/auth/conductor.go	2
 sdk/cliproxy/auth/conductor_cooldown.go	9
 sdk/cliproxy/auth/conductor_cooldown.go:Manager.ResetQuota	2
@@ -46,7 +47,8 @@ sdk/cliproxy/auth/conductor_home.go:Manager.dispatchHomeSelection	1
 sdk/cliproxy/auth/conductor_home.go:Manager.pickHomeDispatchSelection	1
 sdk/cliproxy/auth/conductor_refresh.go	1
 sdk/cliproxy/auth/conductor_refresh.go:Manager.StartAutoRefresh	1
-sdk/cliproxy/auth/conductor_selection.go	38
+sdk/cliproxy/auth/conductor_selection.go	40
+sdk/cliproxy/auth/conductor_selection.go:Manager.ReconcilePoolCooldownTerminalError	2
 sdk/cliproxy/auth/conductor_selection.go:Manager.availableAuthsForRouteModelForRequest	2
 sdk/cliproxy/auth/conductor_selection.go:Manager.pickNext	5
 sdk/cliproxy/auth/conductor_selection.go:Manager.pickNextLegacy	9

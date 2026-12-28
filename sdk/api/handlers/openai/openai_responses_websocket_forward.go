@@ -1567,6 +1567,7 @@ func normalizeResponsesWebsocketTerminalErrorPayloadWithSeqShift(payload []byte,
 		trustedDeadline = coreauth.HasTrustedRetryDeadline(errMsg.Error)
 		if trustedDeadline {
 			safeHeaders = coreauth.SafeResponseHeaders(errMsg.Error)
+			safeHeaders = capTrustedRetryAfter(safeHeaders)
 		}
 		poolResetDeadline, hasPoolReset = coreauth.PoolCooldownResetDeadline(errMsg.Error)
 	}
