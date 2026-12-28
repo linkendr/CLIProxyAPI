@@ -61,8 +61,8 @@ sdk/cliproxy/auth/conductor_stream.go	1
 sdk/cliproxy/auth/conductor_stream.go:Manager.executeStreamWithModelPoolAndAttemptHook	1
 sdk/cliproxy/auth/home_concurrency.go	10
 sdk/cliproxy/auth/home_concurrency.go:SafeResponseHeaders	10
-sdk/cliproxy/auth/selector.go	6
-sdk/cliproxy/auth/selector.go:modelCooldownError.Error	1
+sdk/cliproxy/auth/selector.go	7
+sdk/cliproxy/auth/selector.go:modelCooldownError.Error	2
 sdk/cliproxy/auth/selector.go:modelCooldownError.Headers	2
 sdk/cliproxy/auth/selector.go:modelCooldownError.SafeResponseHeaders	1
 sdk/cliproxy/service_auth_sync_test.go	18

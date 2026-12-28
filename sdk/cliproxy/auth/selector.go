@@ -195,6 +195,7 @@ func (e *modelCooldownError) Error() string {
 			errorBody["message"] = message
 		}
 	}
+	errorBody["message"] = message + e.resetTimeSuffix()
 	payload := map[string]any{"error": errorBody}
 	data, err := json.Marshal(payload)
 	if err != nil {

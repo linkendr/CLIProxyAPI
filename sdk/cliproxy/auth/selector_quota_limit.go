@@ -29,6 +29,18 @@ func (n namedQuotaLimit) limitMessage(message string) string {
 	return quotaRefusalSentence(n.limit, n.limitResetAt, time.Local) + quotaRefusalCountdown(n.limitResetAt, n.now)
 }
 
+// resetTimeSuffix ends the message of a refusal that names no limit with its reset. T3 Code
+// resumes a stopped OpenCode thread only when the message ends in "Resets at <RFC 3339 time>".
+// A limited refusal already states its reset (limitMessage).
+func (e *modelCooldownError) resetTimeSuffix() string {
+	if e.limited || e.resetIn <= 0 {
+		return ""
+	}
+	// Rounded up to the second, so the time is never before the reset.
+	resetAt := time.Now().Add(e.resetIn + time.Second - time.Nanosecond)
+	return ". Resets at " + resetAt.UTC().Format(time.RFC3339)
+}
+
 // setLimitHeaders adds, for a limited refusal, the unified headers a Claude Code session
 // with a subscription login reads the reset from. They reach the client whatever
 // passthrough-headers says.

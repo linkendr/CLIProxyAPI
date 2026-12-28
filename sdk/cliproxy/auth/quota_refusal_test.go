@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/MoeForge/moego/regexp"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
 
@@ -100,6 +101,9 @@ func TestQuotaLimitFromSignals(t *testing.T) {
 	}
 }
 
+// t3ResetPattern is T3 Code's own pattern for the reset time (v0.1.18).
+var t3ResetPattern = regexp.MustCompile(`(?i)\bResets at (\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d))\.?\s*$`)
+
 // A cooldown refusal names the limit that cooled the Max login and its reset in local
 // time, ends with the countdown, and carries the unified headers with the reset and the
 // limit's claim.
@@ -156,6 +160,9 @@ func TestCooldownRefusalNamesLimitAndReset(t *testing.T) {
 				t.Fatalf("message %q: Fable note present = %v", message, fable)
 			}
 			requireRefusalCountdownNear(t, message, cooldown.until)
+			if strings.Contains(message, "Resets at") {
+				t.Fatalf("message %q states its reset twice", message)
+			}
 
 			headers := refusal.Headers()
 			if got := headers.Get("anthropic-ratelimit-unified-status"); got != "rejected" {
@@ -205,8 +212,9 @@ func TestCooldownRefusalNamesEarliestReset(t *testing.T) {
 	}
 }
 
-// A cooldown with no Max login behind it keeps the text it had.
-func TestCooldownRefusalOfOtherProviderUnchanged(t *testing.T) {
+// A cooldown with no Max login behind it keeps the text it had and ends in its reset, in the
+// form T3 Code reads (explicitResetAt in its OpenCode adapter).
+func TestCooldownRefusalOfOtherProviderEndsInReset(t *testing.T) {
 	rig := newReserveRig(t, &RoundRobinSelector{}, true, reserveGateOn(nil))
 	retry := time.Hour
 	rig.manager.MarkResult(t.Context(), Result{
@@ -220,6 +228,21 @@ func TestCooldownRefusalOfOtherProviderUnchanged(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "All credentials for model "+reserveTestGPTModel+" are cooling down") {
 		t.Fatalf("refusal = %q, want the unchanged text", err.Error())
+	}
+	message := ojson.Get(err.Error(), "error.message").String()
+	match := t3ResetPattern.FindStringSubmatch(message)
+	if match == nil || !strings.Contains(message, "(last error: ") {
+		t.Fatalf("message = %q, want the last error, then the reset", message)
+	}
+	resetAt, errParse := time.Parse(time.RFC3339, match[1])
+	if errParse != nil {
+		t.Fatalf("reset time: %v", errParse)
+	}
+	rig.manager.mu.RLock()
+	cooldown, _ := quotaCooldownOf(rig.manager.auths[rig.codex], reserveTestGPTModel, time.Now())
+	rig.manager.mu.RUnlock()
+	if late := resetAt.Sub(cooldown.until); late < 0 || late > 5*time.Second {
+		t.Fatalf("message names %s, want the reset %s or just after it", resetAt, cooldown.until)
 	}
 	if got := refusal.Headers().Get("anthropic-ratelimit-unified-representative-claim"); got != "" {
 		t.Fatalf("representative claim = %q, want none", got)
