@@ -27,9 +27,9 @@ internal/watcher/diff/config_diff.go	1
 internal/watcher/diff/config_diff.go:BuildConfigChangeDetails	1
 internal/watcher/synthesizer/config.go	1
 internal/watcher/synthesizer/config.go:ConfigSynthesizer.synthesizeClaudeKeys	1
-sdk/api/handlers/claude/code_handlers.go	5
+sdk/api/handlers/claude/code_handlers.go	7
 sdk/api/handlers/claude/code_handlers.go:ClaudeCodeAPIHandler.WriteErrorResponse	1
-sdk/api/handlers/claude/code_handlers.go:ClaudeCodeAPIHandler.toClaudeErrorWithResolvedStatus	1
+sdk/api/handlers/claude/code_handlers.go:ClaudeCodeAPIHandler.toClaudeErrorWithResolvedStatus	3
 sdk/api/handlers/handlers_errors.go	1
 sdk/api/handlers/handlers_errors.go:BaseAPIHandler.WriteErrorResponse	1
 sdk/api/handlers/openai/openai_responses_websocket_forward.go	3

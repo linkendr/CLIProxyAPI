@@ -619,7 +619,7 @@ func (h *ClaudeCodeAPIHandler) toClaudeErrorWithResolvedStatus(msg *interfaces.E
 				if seconds <= (1<<63-1)/int64(time.Second) {
 					delay = (time.Duration(seconds) * time.Second).String()
 				}
-				message += " (retry after " + delay + ")"
+				message = coreauth.InsertBeforeResetTime(message, " (retry after "+delay+")")
 			}
 		}
 	}
