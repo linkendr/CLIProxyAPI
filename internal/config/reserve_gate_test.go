@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,10 @@ func TestParseConfigRejectsInvalidReserveGate(t *testing.T) {
 		"threshold above one":      {"enabled: true\n    threshold: 95", "threshold"},
 		"negative threshold":       {"enabled: true\n    threshold: -0.5", "threshold"},
 		"hold without enabled":     {"hold: true", "hold"},
+		"zero login weight":        {"enabled: true\n    login-weights: {0123456789abcdef: 0}", "login-weights.0123456789abcdef"},
+		"negative login weight":    {"enabled: true\n    login-weights: {0123456789abcdef: -1}", "login-weights.0123456789abcdef"},
+		"infinite login weight":    {"enabled: true\n    login-weights: {0123456789abcdef: .inf}", "login-weights.0123456789abcdef"},
+		"login weight not number":  {"enabled: true\n    login-weights: {0123456789abcdef: .nan}", "login-weights.0123456789abcdef"},
 		"empty exempt key":         {"enabled: true\n    exempt-api-keys: ['']", "exempt-api-keys[0]"},
 		"invalid even if disabled": {"threshold: 2", "threshold"},
 	} {
@@ -58,6 +63,31 @@ func TestParseConfigRejectsInvalidReserveGate(t *testing.T) {
 				t.Fatalf("ParseConfigBytes error = %v, want routing.reserve-gate.%s", err, tt.want)
 			}
 		})
+	}
+}
+
+// An auth index can be all digits, or read as a number with an exponent: it stays a name.
+func TestParseConfigReserveGateLoginWeights(t *testing.T) {
+	for _, prefix := range []string{"", "config-version: 8\n"} {
+		cfg, err := ParseConfigBytes([]byte(prefix + "routing:\n  reserve-gate:\n    enabled: true\n    login-weights:\n      8c6f5a61f61a5ab4: 3.5\n      0123456789012345: 2\n      12345678901234e5: 1\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]float64{"8c6f5a61f61a5ab4": 3.5, "0123456789012345": 2, "12345678901234e5": 1}
+		if got := cfg.Routing.ReserveGate.LoginWeights; !maps.Equal(got, want) {
+			t.Fatalf("login-weights = %v, want %v", got, want)
+		}
+	}
+}
+
+// A login is named by its auth index. Any other key is refused, and the error does not
+// repeat it: it can be an email or an API key.
+func TestParseConfigReserveGateLoginWeightsRefuseOtherNames(t *testing.T) {
+	for _, key := range []string{"owner@example.com", "8c6f5a61f61a5ab", "8C6F5A61F61A5AB4", "claude-owner.json", "''"} {
+		_, err := ParseConfigBytes([]byte("routing:\n  reserve-gate:\n    enabled: true\n    login-weights: {" + key + ": 2}\n"))
+		if err == nil || !strings.Contains(err.Error(), "routing.reserve-gate.login-weights") || strings.Contains(err.Error(), key) {
+			t.Fatalf("key %s: error = %v, want one that names login-weights and not the key", key, err)
+		}
 	}
 }
 

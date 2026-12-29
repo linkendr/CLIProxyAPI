@@ -271,7 +271,6 @@ func quotaStateTime(t time.Time) *time.Time {
 // credit key, which serves automations only.
 func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
 	type maxLogin struct {
-		index    string
 		reserve  reserveLogin
 		cooldown quotaCooldown
 		cooled   bool
@@ -283,7 +282,7 @@ func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
 	for _, auth := range m.auths {
 		switch {
 		case isReserveMaxLogin(auth):
-			login := maxLogin{index: quotaAuthIndex(auth), reserve: reserveLoginOf(auth)}
+			login := maxLogin{reserve: reserveLoginOf(auth)}
 			login.reserve.atLimit = reserveAtRealLimit(auth, now)
 			login.cooldown, login.cooled = quotaCooldownOf(auth, "", now)
 			logins = append(logins, login)
@@ -296,8 +295,8 @@ func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
 		return quotaStateDoc{}, false
 	}
 	sort.Slice(logins, func(i, j int) bool {
-		if logins[i].index != logins[j].index {
-			return logins[i].index < logins[j].index
+		if logins[i].reserve.index != logins[j].reserve.index {
+			return logins[i].reserve.index < logins[j].reserve.index
 		}
 		return logins[i].reserve.id < logins[j].reserve.id
 	})
@@ -327,11 +326,11 @@ func (m *Manager) buildQuotaState(now time.Time) (quotaStateDoc, bool) {
 		if known, okKnown := m.reserveHolds.reading(login.reserve.id, reserveWindows[window]); okKnown && (!ok || !known.observedAt.Before(reading.observedAt)) {
 			reading, ok = known, true
 		}
-		if ok || login.reserve.atLimit {
-			entries = append(entries, reserveEntryOf(login.reserve.id, reading, login.reserve.atLimit, now))
-			entryIndexes = append(entryIndexes, login.index)
+		if gate != nil && (ok || login.reserve.atLimit) {
+			entries = append(entries, gate.entryOf(&login.reserve, reading, now))
+			entryIndexes = append(entryIndexes, login.reserve.index)
 		}
-		entry := quotaStateLogin{AuthIndex: login.index, Provider: quotaProviderClaude, State: quotaLoginOK}
+		entry := quotaStateLogin{AuthIndex: login.reserve.index, Provider: quotaProviderClaude, State: quotaLoginOK}
 		account := accounts[login.reserve.id]
 		switch {
 		case login.cooled:

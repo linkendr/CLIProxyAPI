@@ -580,13 +580,18 @@ func TestReserveGateDisabledCreditKeyServesAnyCaller(t *testing.T) {
 	})
 }
 
-// Case 5: a disabled Max login does not count as having room, so the only enabled,
-// held login is blocked for the ordinary caller.
+// Case 5: a disabled Max login does not count as having room or in the total, so the only
+// enabled login keeps 5% of its own week, and once held it is blocked for the ordinary
+// caller.
 func TestReserveGateDisabledLoginDoesNotCountAsRoom(t *testing.T) {
 	forEachReserveRig(t, reserveGateOn(nil), func(t *testing.T, rig *reserveRig) {
 		reset := time.Now().Add(29 * time.Hour).Truncate(time.Second)
-		rig.observe(t, rig.a, "7d", 0.97, reset)
 		rig.disable(t, rig.b)
+		rig.observe(t, rig.a, "7d", 0.94, reset)
+		if seen := rig.picked(t, reserveTestUserKey, 3); seen[rig.a] != 3 {
+			t.Fatalf("ordinary picks = %v, want %s: 6%% left is above its own 5%%", seen, rig.a)
+		}
+		rig.observe(t, rig.a, "7d", 0.97, reset)
 		_, err := rig.pick(reserveTestUserKey, "", reserveTestClaudeModel)
 		requireReserveHold(t, err)
 		// At 97% a is released when its limit rises to 99%, 6 h before its reset.
@@ -598,7 +603,8 @@ func TestReserveGateDisabledLoginDoesNotCountAsRoom(t *testing.T) {
 }
 
 // The pool holds at the reserve and releases as soon as it has more: there is no resume
-// level. b has nothing left, so a alone decides whether anything has room.
+// level. b has nothing left, so a alone decides whether anything has room, and it carries
+// the reserve of both: 5% of two logins is 10% of a.
 func TestReserveGateHoldsAtThresholdWithoutHysteresis(t *testing.T) {
 	forEachReserveRig(t, reserveGateOn(nil), func(t *testing.T, rig *reserveRig) {
 		reset := time.Now().Add(30 * time.Hour)
@@ -607,17 +613,17 @@ func TestReserveGateHoldsAtThresholdWithoutHysteresis(t *testing.T) {
 			_, err := rig.pick(reserveTestUserKey, "", reserveTestClaudeModel)
 			return err == nil
 		}
-		rig.observe(t, rig.a, "7d", 0.94, reset)
+		rig.observe(t, rig.a, "7d", 0.89, reset)
 		if !served() {
-			t.Fatal("0.94 must leave room")
+			t.Fatal("0.89 must leave room")
 		}
-		rig.observe(t, rig.a, "7d", 0.95, reset)
+		rig.observe(t, rig.a, "7d", 0.90, reset)
 		if served() {
-			t.Fatal("0.95 (threshold) must hold, and with b empty nothing has room")
+			t.Fatal("0.90 (the reserve of both logins) must hold, and with b empty nothing has room")
 		}
-		rig.observe(t, rig.a, "7d", 0.94, reset)
+		rig.observe(t, rig.a, "7d", 0.89, reset)
 		if !served() {
-			t.Fatal("0.94 after a hold must release it (no resume-below)")
+			t.Fatal("0.89 after a hold must release it (no resume-below)")
 		}
 	})
 }

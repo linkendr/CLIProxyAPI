@@ -38,6 +38,8 @@ type reserveGate struct {
 	// exempt holds session.CallerScope hashes of the exempt client keys, the same
 	// value the request carries in CallerScopeMetadataKey. Raw keys are not kept.
 	exempt map[string]struct{}
+	// weights holds the configured weight of a login by its auth index.
+	weights map[string]float64
 }
 
 func compileReserveGate(cfg internalconfig.ReserveGateConfig) *reserveGate {
@@ -48,6 +50,7 @@ func compileReserveGate(cfg internalconfig.ReserveGateConfig) *reserveGate {
 		hold: cfg.Hold, threshold: cfg.EffectiveThreshold(), windDown: cfg.EffectiveWindDown(),
 		nearReset: cfg.EffectiveNearReset(), nearThreshold: math.Max(cfg.EffectiveThreshold(), cfg.EffectiveNearResetThreshold()),
 		finalRelease: cfg.EffectiveFinalRelease(), exempt: make(map[string]struct{}, len(cfg.ExemptAPIKeys)),
+		weights: cfg.LoginWeights,
 	}
 	for _, key := range cfg.ExemptAPIKeys {
 		if scope := cliproxysession.CallerScope(key); scope != "" {
@@ -93,19 +96,30 @@ func (g *reserveGate) limit(resetAt, now time.Time) float64 {
 	}
 }
 
-// reserveEpsilon absorbs float error when a share is compared with a headroom: both are
-// differences of readings that carry two decimals.
+// weightOf returns the size of a login's week relative to the other Max logins: its
+// configured weight, 1 without one.
+func (g *reserveGate) weightOf(index string) float64 {
+	if weight, ok := g.weights[index]; ok {
+		return weight
+	}
+	return 1
+}
+
+// reserveEpsilon absorbs float error when a share is compared with a headroom: both come
+// from readings that carry two decimals, as shares of the pool's week.
 const reserveEpsilon = 1e-9
 
 // reservePoolEntry is one Max login's window in the shared reserve.
 type reservePoolEntry struct {
 	id       string
-	headroom float64   // 1 - utilization, at least 0; 0 at a real limit
+	weight   float64   // the size of its week relative to the other logins
+	headroom float64   // share of its own week left: 1 - utilization, at least 0; 0 at a real limit
 	resetAt  time.Time // zero if unknown
 }
 
-// reserveAt returns the shared reserve when the next reset of any Max login is at next:
-// 1 - limit, so a pool of one login is held exactly at its own limit.
+// reserveAt returns the shared reserve when the next reset of any Max login is at next, as
+// a share of the week of all pool entries together: 1 - limit, so a pool of one login is
+// held exactly at its own limit.
 func (g *reserveGate) reserveAt(next, now time.Time) float64 {
 	return 1 - g.limit(next, now)
 }
@@ -118,12 +132,15 @@ func placeReserve(entries []reservePoolEntry, reserve float64) []bool {
 	return held
 }
 
-// placeReserveShares is placeReserve that also returns the share of the reserve each
-// entry carries.
+// placeReserveShares is placeReserve that also returns the part of the reserve each entry
+// carries. The reserve, the parts and the compared headrooms are shares of the pool's
+// week: an entry's week is weight / total weight of it.
 func placeReserveShares(entries []reservePoolEntry, reserve float64) ([]bool, []float64) {
 	order := make([]int, len(entries))
+	total := 0.0
 	for i := range order {
 		order[i] = i
+		total += entries[i].weight
 	}
 	sort.Slice(order, func(x, y int) bool {
 		a, b := entries[order[x]], entries[order[y]]
@@ -140,8 +157,9 @@ func placeReserveShares(entries []reservePoolEntry, reserve float64) ([]bool, []
 	shares := make([]float64, len(entries))
 	left := reserve
 	for _, i := range order {
-		share := math.Min(entries[i].headroom, math.Max(left, 0))
-		held[i] = entries[i].headroom <= share+reserveEpsilon
+		headroom := entries[i].headroom * (entries[i].weight / total)
+		share := math.Min(headroom, math.Max(left, 0))
+		held[i] = headroom <= share+reserveEpsilon
 		shares[i] = share
 		left -= share
 	}
@@ -159,15 +177,16 @@ func nextReserveReset(entries []reservePoolEntry) time.Time {
 	return next
 }
 
-// reserveEntryOf is the pool entry of a login with reading. A login at a real limit has
-// no headroom whatever its reading says; a reading whose reset has passed describes a
-// window that already rolled over, so it has all its headroom.
-func reserveEntryOf(id string, reading reserveReading, atLimit bool, now time.Time) reservePoolEntry {
-	entry := reservePoolEntry{id: id, headroom: math.Max(0, 1-reading.utilization), resetAt: reading.resetAt}
+// entryOf is the pool entry of login with reading. A login at a real limit has no
+// headroom whatever its reading says, and its week still counts in the pool's; a reading
+// whose reset has passed describes a window that already rolled over, so it has all its
+// headroom.
+func (g *reserveGate) entryOf(login *reserveLogin, reading reserveReading, now time.Time) reservePoolEntry {
+	entry := reservePoolEntry{id: login.id, weight: g.weightOf(login.index), headroom: math.Max(0, 1-reading.utilization), resetAt: reading.resetAt}
 	if !entry.resetAt.IsZero() && !entry.resetAt.After(now) {
 		entry.headroom, entry.resetAt = 1, time.Time{}
 	}
-	if atLimit {
+	if login.atLimit {
 		entry.headroom = 0
 	}
 	return entry
@@ -367,7 +386,7 @@ func (b *reserveHoldBook) evaluate(gate *reserveGate, now time.Time, logins []re
 				}
 				continue
 			}
-			keys, readings, entries = append(keys, key), append(readings, reading), append(entries, reserveEntryOf(login.id, reading, login.atLimit, now))
+			keys, readings, entries = append(keys, key), append(readings, reading), append(entries, gate.entryOf(login, reading, now))
 		}
 		for i, next := range gate.poolHolds(entries, now) {
 			key := keys[i]
@@ -442,6 +461,8 @@ func (m *Manager) recordReserveReadings(auth *Auth) {
 // reserveCheckFor saw it.
 type reserveLogin struct {
 	id string
+	// index is the auth index, the name of the login in the config and the quota state file.
+	index string
 	// readings are the live readings per window of reserveWindows; ok[i] reports one.
 	readings [len(reserveWindows)]reserveReading
 	ok       [len(reserveWindows)]bool
@@ -459,8 +480,8 @@ type reserveAccount struct {
 
 // reserveCheck applies the gate to one request of a caller that is not exempt.
 //
-// The reserve is shared: one amount for all Max logins, placed on the logins that reset
-// last (poolHolds). A login is held when all its headroom is reserve, and a held Max
+// The reserve is shared: one share of the week of all Max logins together, placed on the
+// logins that reset last (poolHolds). A login is held when all its headroom is reserve, and a held Max
 // login is kept from the caller only while every Max login is held or at a real limit,
 // that is while the logins together have no more than the reserve left. The Max logins are captured by reserveCheckFor and
 // evaluated against the book once, on first use, so every candidate of the request is
@@ -577,7 +598,7 @@ func (m *Manager) reserveMaxLoginsLocked(now time.Time) []reserveLogin {
 
 // reserveLoginOf returns auth with its live readings, not marked at a real limit.
 func reserveLoginOf(auth *Auth) reserveLogin {
-	login := reserveLogin{id: auth.ID}
+	login := reserveLogin{id: auth.ID, index: quotaAuthIndex(auth)}
 	for index, window := range reserveWindows {
 		login.readings[index], login.ok[index] = latestReserveReading(auth, window)
 	}
