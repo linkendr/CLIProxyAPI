@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/regexp"
 	"gopkg.in/yaml.v3"
 )
 
@@ -29,11 +30,15 @@ const (
 	DefaultReserveGateFinalReleaseHours = 1
 )
 
+// authIndexPattern is the form of the auth index of a login file.
+var authIndexPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
 // ReserveGateConfig keeps the last part of the Claude Max logins' 7-day usage for
-// exempt callers (automations). The Max logins keep one shared reserve, 1 - a limit that
-// steps up as the next weekly reset of any Max login comes near: Threshold while more
-// than NearResetHours remain, NearResetThreshold from then on, and 1 in the final
-// FinalReleaseHours; Threshold when no reset is known. The reserve sits on the logins
+// exempt callers (automations). The Max logins keep one shared reserve, a share of the
+// week of all of them together (sized by LoginWeights): 1 - a limit that steps up as the
+// next weekly reset of any Max login comes near: Threshold while more than NearResetHours
+// remain, NearResetThreshold from then on, and 1 in the final FinalReleaseHours;
+// Threshold when no reset is known. The reserve sits on the logins
 // that reset last, and a login is held when all its headroom is reserve. Callers that
 // are not exempt are kept off held logins only while every Max login is held (or at a
 // real upstream limit); while one still has room, they may use any of them. Paid credit
@@ -48,9 +53,13 @@ type ReserveGateConfig struct {
 	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	// Hold pauses every Claude credential for callers that are not exempt.
 	Hold bool `yaml:"hold,omitempty" json:"hold,omitempty"`
-	// Threshold (0-1) sets the shared reserve, 1 - Threshold of one login's 7d quota,
-	// while the next reset is far. Zero means DefaultReserveGateThreshold.
+	// Threshold (0-1) sets the shared reserve, 1 - Threshold of the 7d quota of all Max
+	// logins together, while the next reset is far. Zero means DefaultReserveGateThreshold.
 	Threshold float64 `yaml:"threshold,omitempty" json:"threshold,omitempty"`
+	// LoginWeights is the measured size of a Max login's week relative to the other Max
+	// logins, by auth index (the auth_index of the quota state file). A login without an
+	// entry weighs 1; an entry that names no current Max login has no effect.
+	LoginWeights map[string]float64 `yaml:"login-weights,omitempty" json:"login-weights,omitempty"`
 	// ExemptAPIKeys lists the client keys (access api-keys) the gate never applies to.
 	ExemptAPIKeys []string `yaml:"exempt-api-keys,omitempty" json:"exempt-api-keys,omitempty"`
 	// StateFile is where the gate keeps its last readings and holds so a restart does
@@ -134,6 +143,15 @@ func (c ReserveGateConfig) Validate() error {
 	}
 	if near, final := c.EffectiveNearReset(), c.EffectiveFinalRelease(); near > 0 && final > near {
 		return fmt.Errorf("routing.reserve-gate.final-release-hours: %v is longer than near-reset-hours %v", final, near)
+	}
+	for index, weight := range c.LoginWeights {
+		// The key is not repeated in the error: a wrong one can be an email or an API key.
+		if !authIndexPattern.MatchString(index) {
+			return fmt.Errorf("routing.reserve-gate.login-weights: a key is not an auth index (16 lowercase hex digits, auth_index in the quota state file)")
+		}
+		if math.IsNaN(weight) || math.IsInf(weight, 0) || weight <= 0 {
+			return fmt.Errorf("routing.reserve-gate.login-weights.%s: %v is not a positive number", index, weight)
+		}
 	}
 	if c.Hold && !c.Enabled {
 		return fmt.Errorf("routing.reserve-gate.hold: requires routing.reserve-gate.enabled: true")

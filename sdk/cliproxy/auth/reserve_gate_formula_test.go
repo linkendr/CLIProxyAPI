@@ -46,15 +46,15 @@ func TestReserveGateLimitStepsBeforeReset(t *testing.T) {
 	}
 }
 
-// The reserve follows the next reset of any login. b resets in 5 h, so the reserve is
-// 1% and 6% left leaves room. With 1% left every login is held and automations keep it.
+// The reserve follows the next reset of any login. b resets in 5 h, so the reserve is 1%
+// of both logins, 2 points, and 6 points left leave room. With 1 point left every login is held and automations keep it.
 // In the final hour before b's reset no reserve is kept.
 func TestReserveGatePoolLimitFollowsNextReset(t *testing.T) {
 	forEachReserveRig(t, reserveGateOn(nil), func(t *testing.T, rig *reserveRig) {
 		rig.observe(t, rig.a, "7d", 0.97, time.Now().Add(30*time.Hour))
 		rig.observe(t, rig.b, "7d", 0.97, time.Now().Add(5*time.Hour))
 		if seen := rig.picked(t, reserveTestUserKey, 4); seen[rig.a]+seen[rig.b] != 4 {
-			t.Fatalf("ordinary picks = %v, want Max logins: 6%% left is above the 1%% reserve", seen)
+			t.Fatalf("ordinary picks = %v, want Max logins: 6 points left are above the 1%% reserve", seen)
 		}
 
 		bReset := time.Now().Add(5 * time.Hour)

@@ -644,18 +644,18 @@ def trigger_off(binary, run, upstream, ca):
 
 
 def near_reset_limits(binary, run, upstream, ca):
-    """(g) one shared reserve: 5% while the next reset of any login is more than 6 h away, 1%
+    """(g) one shared reserve of both logins' week together, so 1% is 2 points of one login: 5% while the next reset of any login is more than 6 h away, 1%
     from 6 h to 1 h, nothing in the final hour, placed on the login that resets last."""
     now = int(time.time())
-    f = Fixture(binary, run / "pool-room", upstream, ca, seed={"maxa": (0.98, now + 9 * HOUR), "maxb": (0.96, now + 26 * HOUR)})
+    f = Fixture(binary, run / "pool-room", upstream, ca, seed={"maxa": (0.97, now + 9 * HOUR), "maxb": (0.92, now + 26 * HOUR)})
     try:
-        f.check("(g) maxa 98% (9 h), maxb 96% (26 h): 6% left is above the 5% reserve, new prompt 200", NEW_PROMPT, 200,
+        f.check("(g) maxa 97% (9 h), maxb 92% (26 h): 11 points left, reserve 10, new prompt 200", NEW_PROMPT, 200,
                 {"credit"})
     finally:
         f.stop()
-    f = Fixture(binary, run / "pool-held", upstream, ca, seed={"maxa": (0.99, now + 9 * HOUR), "maxb": (0.96, now + 26 * HOUR)})
+    f = Fixture(binary, run / "pool-held", upstream, ca, seed={"maxa": (0.98, now + 9 * HOUR), "maxb": (0.92, now + 26 * HOUR)})
     try:
-        _, _, headers = f.check("(g) maxa 99%, maxb 96%: 5% left is the reserve, new prompt 429", NEW_PROMPT, 429, [],
+        _, _, headers = f.check("(g) maxa 98%, maxb 92%: 10 points left are the reserve, new prompt 429", NEW_PROMPT, 429, [],
                                 reserve=True)
         retry = int(headers.get("Retry-After", "0"))
         if abs(retry - 3 * HOUR) > 120:
@@ -664,9 +664,9 @@ def near_reset_limits(binary, run, upstream, ca):
         f.check("(g) pool at the reserve: exempt 200 by a Max login", NEW_PROMPT, 200, {"credit"}, automation=True)
     finally:
         f.stop()
-    f = Fixture(binary, run / "near-held", upstream, ca, seed={"maxa": (1.0, now + 30 * HOUR), "maxb": (0.99, now + 5 * HOUR)})
+    f = Fixture(binary, run / "near-held", upstream, ca, seed={"maxa": (1.0, now + 30 * HOUR), "maxb": (0.98, now + 5 * HOUR)})
     try:
-        _, _, headers = f.check("(g) maxb's reset in 5 h: 1% left is the 1% reserve, new prompt 429", NEW_PROMPT, 429, [],
+        _, _, headers = f.check("(g) maxb's reset in 5 h: 2 points left are the 1% reserve, new prompt 429", NEW_PROMPT, 429, [],
                                 reserve=True)
         retry = int(headers.get("Retry-After", "0"))
         if abs(retry - 4 * HOUR) > 120:
@@ -681,10 +681,34 @@ def near_reset_limits(binary, run, upstream, ca):
         f.stop()
     lines = "    near-reset-hours: 12\n    near-reset-threshold: 0.98\n    final-release-hours: 2\n"
     f = Fixture(binary, run / "explicit-keys", upstream, ca, gate_lines=lines,
-                seed={"maxa": (0.99, now + 30 * HOUR), "maxb": (0.98, now + 10 * HOUR)})
+                seed={"maxa": (0.98, now + 30 * HOUR), "maxb": (0.97, now + 10 * HOUR)})
     try:
-        # With the defaults the 5% reserve would hold both; with a 12 h window at 98% the reserve is 2%.
-        f.check("(g) explicit keys: 3% left, next reset in 10 h, reserve 2%: new prompt 200", NEW_PROMPT, 200, {"credit"})
+        # With the defaults the 5% reserve (10 points) would hold both; with a 12 h window at 98% it is 4 points.
+        f.check("(g) explicit keys: 5 points left, next reset in 10 h, reserve 4: new prompt 200", NEW_PROMPT, 200, {"credit"})
+    finally:
+        f.stop()
+
+
+def login_weights(binary, run, upstream, ca):
+    """(k) a reload gives maxa, named by its auth_index, four times the week of maxb: the
+    points left are then fewer than 5% of both together."""
+    now = int(time.time())
+    f = Fixture(binary, run, upstream, ca, seed={"maxa": (0.99, now + 26 * HOUR), "maxb": (0.80, now + 3 * DAY)})
+    try:
+        f.check("(k) equal logins: 21 points left, reserve 10, new prompt 200", NEW_PROMPT, 200, {"credit"})
+        doc = f.quota_state(lambda doc: not doc["reserve"]["active"] and {0.99, 0.8} == {x["utilization"] for x in doc["logins"]})
+        maxa = next(login["auth_index"] for login in doc["logins"] if login["utilization"] == 0.99)
+        text = f.config.read_text()
+        f.config.write_text(text.replace("    threshold: 0.95\n", f"    threshold: 0.95\n    login-weights:\n      {maxa}: 4\n"))
+        for _ in range(100):  # until the reload applies
+            if f.request(NEW_PROMPT)[0] == 429:
+                break
+            time.sleep(0.1)
+        f.check("(k) maxa weighs 4: 0.24 of maxb's week left, reserve 0.25, new prompt 429", NEW_PROMPT, 429, [], reserve=True)
+        doc = f.quota_state(lambda doc: doc["reserve"]["active"])
+        if doc["reserve"]["size"] != 0.05 or len(doc["reserve"]["on"]) != 2:
+            raise AssertionError(f"reserve {doc['reserve']}, want 0.05 on both logins")
+        print("PASS (k) the quota state file reports the reserve on both logins", flush=True)
     finally:
         f.stop()
 
@@ -890,6 +914,7 @@ def main():
         "d-drained-key": lambda folder: drained_key(binary, folder, upstream, ca),
         "e-trigger-off": lambda folder: trigger_off(binary, folder, upstream, ca),
         "g-near-reset": lambda folder: near_reset_limits(binary, folder, upstream, ca),
+        "k-login-weights": lambda folder: login_weights(binary, folder, upstream, ca),
         "h-usage-credit": lambda folder: usage_read_before_credit(binary, folder, upstream, ca),
         "i-usage-refusal": lambda folder: usage_read_before_refusal(binary, folder, upstream, ca),
         "j-codex-usage": lambda folder: codex_usage_read(binary, folder, upstream, ca),
