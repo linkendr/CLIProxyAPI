@@ -17,6 +17,6 @@ The numbers come from the state file of the credit-expiry job (linkendr tools, `
 - Path: `$HOME/.local/state/cliproxyapi/credit-expiry/state.json`; the environment variable `CLIPROXY_API_CREDITS` names another file.
 - The grant whose `account` equals the login's email (case-insensitive) is used. It needs `amount_usd` above 0, `spent_usd`, `remaining_usd` and `expires`.
 
-No row is added when the file is missing, unreadable, not JSON, has a `checked_at` more than 15 minutes from now, has no grant for the login, or the grant lacks a number. The upstream body is returned as it came. The deprecated `/v0/management/api-call` route is unchanged.
+No row is added when the file is missing, unreadable, not JSON, has a `checked_at` more than 15 minutes from now, has no grant for the login, or the grant lacks a number. The upstream body is returned as it came.
 
 Code: `internal/api/handlers/management/api_credits_fork.go`, called once from `APICall`.
