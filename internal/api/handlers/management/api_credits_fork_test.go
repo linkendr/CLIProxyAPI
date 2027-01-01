@@ -72,7 +72,7 @@ func TestWithAPICreditsLeavesOtherCallsUnchanged(t *testing.T) {
 		t.Fatal(errParse)
 	}
 	cases := map[string][]byte{
-		"v0 route":      withAPICredits(false, claudeAuth("work@example.com"), "GET", usageURL(t), 200, body, apiCreditsNow),
+		"not v8 route":  withAPICredits(false, claudeAuth("work@example.com"), "GET", usageURL(t), 200, body, apiCreditsNow),
 		"other account": withAPICredits(true, claudeAuth("general@example.com"), "GET", usageURL(t), 200, body, apiCreditsNow),
 		"other path":    withAPICredits(true, claudeAuth("work@example.com"), "GET", other, 200, body, apiCreditsNow),
 		"error status":  withAPICredits(true, claudeAuth("work@example.com"), "GET", usageURL(t), 429, body, apiCreditsNow),

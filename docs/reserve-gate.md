@@ -132,7 +132,7 @@ ChatGPT refuses a Codex request while a main window is at 100%. So when a readin
 
 ### Cooldown reset
 
-`ResetQuota` (the management cooldown reset: `routing/cooldown/reset`, or the older `reset-quota`) clears the quota cooldowns of the login; a cooldown with another cause keeps its deadline. It also drops the login's reserve reading and its stored limit signals. Both describe the window before the reset; a stale reading would keep the login held. The management reset alone is therefore enough. The login counts as having room until its next response or usage read fills the book again.
+`ResetQuota` (the management cooldown reset: `routing/cooldown/reset`) clears the quota cooldowns of the login; a cooldown with another cause keeps its deadline. It also drops the login's reserve reading and its stored limit signals. Both describe the window before the reset; a stale reading would keep the login held. The management reset alone is therefore enough. The login counts as having room until its next response or usage read fills the book again.
 
 ### Refusals
 

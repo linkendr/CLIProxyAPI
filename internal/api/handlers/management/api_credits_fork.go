@@ -21,8 +21,8 @@ import (
 // extra key in the usage body, shaped like the dollar windows the stock panel already
 // draws (limit, spent, remaining, reset), so the panel needs no change. The numbers
 // come from the state file of the credit-expiry job (linkendr tools,
-// mac/cliproxy-credit-expiry). Only the v8 route gets the row; the deprecated v0 route
-// stays as upstream has it. APICall keeps a one-line call into this file.
+// mac/cliproxy-credit-expiry). Only the v8 route gets the row. APICall keeps
+// a one-line call into this file.
 
 const (
 	// apiCreditsEnv overrides the path of the credit-expiry state file.
