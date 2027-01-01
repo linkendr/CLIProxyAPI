@@ -125,6 +125,7 @@ The fork's settings live in fork structs that upstream's types embed inline, so 
 |---|---|
 | `.gitignore` | Python caches of the smoke scripts. |
 | `sdk/cliproxy/service_auth_sync_test.go` | `TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch`: accepts either registration order, because upstream's workers start the two registrations in either order. |
+| `internal/registry/models/models.json` | The four `user-agent` overrides say Codex 0.180.0, as the constant and the tests do. Upstream c56f8f375 left them at 0.154.0. Take upstream's lines once it moves them. |
 
 ## Hooks that can conflict again
 

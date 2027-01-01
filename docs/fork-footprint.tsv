@@ -15,6 +15,7 @@ internal/config/config_v8.go:ExpandV8Groups	3
 internal/config/config_v8.go:buildV8Paths	1
 internal/config/parse.go	6
 internal/config/parse.go:validateStartupConfig	6
+internal/registry/models/models.json	8
 internal/runtime/executor/claude_executor_execute.go	3
 internal/runtime/executor/claude_executor_execute.go:ClaudeExecutor.Execute	3
 internal/runtime/executor/claude_executor_request.go	4
